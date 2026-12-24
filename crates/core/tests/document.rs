@@ -1,0 +1,203 @@
+use std::fs;
+
+use developme_core::{Document, EditError, EditKind, LineEnding, Movement, Selection, TextEdit};
+
+fn type_text(document: &mut Document, text: &str) {
+    for ch in text.chars() {
+        document.insert(&ch.to_string(), EditKind::Typing);
+    }
+}
+
+fn edit(range: std::ops::Range<usize>, text: &str) -> TextEdit {
+    TextEdit {
+        range,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn typing_undoes_word_by_word() {
+    let mut document = Document::default();
+    type_text(&mut document, "ciao mondo");
+    assert!(document.undo());
+    assert_eq!(document.text(), "ciao ");
+    assert!(document.undo());
+    assert_eq!(document.text(), "");
+    assert!(!document.undo());
+    document.redo();
+    document.redo();
+    assert_eq!(document.text(), "ciao mondo");
+    assert_eq!(document.selection(), Selection::cursor(10));
+}
+
+#[test]
+fn modified_flag_follows_undo_and_new_branches() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.txt");
+    let mut document = Document::default();
+    type_text(&mut document, "ab");
+    document.save_to(&path).unwrap();
+    assert!(!document.is_modified());
+    type_text(&mut document, "c");
+    assert!(document.is_modified());
+    document.undo();
+    assert!(!document.is_modified());
+    document.undo();
+    assert!(document.is_modified());
+    // Un ramo nuovo con la stessa profondità non è il contenuto salvato.
+    type_text(&mut document, "x");
+    assert!(document.is_modified());
+}
+
+#[test]
+fn composition_is_one_undo_step() {
+    let mut document = Document::default();
+    document.replace(0..0, "´", EditKind::Composing);
+    document.replace(0..2, "é", EditKind::Composing);
+    assert_eq!(document.text(), "é");
+    document.undo();
+    assert_eq!(document.text(), "");
+}
+
+#[test]
+fn movement_respects_graphemes_and_lines() {
+    let mut document = Document::new("a👨‍👩‍👧b\nx");
+    document.move_cursor(Movement::Right, false);
+    document.move_cursor(Movement::Right, false);
+    assert_eq!(document.cursor_position(), (1, 3));
+    document.delete(Movement::Left);
+    assert_eq!(document.text(), "ab\nx");
+    document.move_cursor(Movement::LineEnd, false);
+    document.move_cursor(Movement::Right, false);
+    assert_eq!(document.cursor_position(), (2, 1));
+    document.move_cursor(Movement::Left, false);
+    assert_eq!(document.cursor_position(), (1, 3));
+}
+
+#[test]
+fn vertical_movement_remembers_column() {
+    let mut document = Document::new("lunga riga\nab\nlunga riga");
+    document.set_selection(Selection::cursor(6));
+    document.move_cursor(Movement::Lines(1), false);
+    assert_eq!(document.cursor_position(), (2, 3));
+    document.move_cursor(Movement::Lines(1), false);
+    assert_eq!(document.cursor_position(), (3, 7));
+    document.move_cursor(Movement::Lines(1), false);
+    assert_eq!(document.selection().head, document.len());
+    document.move_cursor(Movement::Lines(-9), false);
+    assert_eq!(document.selection().head, 0);
+}
+
+#[test]
+fn word_movement_and_selection() {
+    let mut document = Document::new("uno due  tre");
+    document.move_cursor(Movement::WordRight, false);
+    assert_eq!(document.selection().head, 3);
+    document.move_cursor(Movement::WordRight, true);
+    assert_eq!(document.selected_text(), " due");
+    document.move_cursor(Movement::DocumentEnd, false);
+    document.move_cursor(Movement::WordLeft, false);
+    assert_eq!(document.selection().head, 9);
+    document.select_word_at(5);
+    assert_eq!(document.selected_text(), "due");
+}
+
+#[test]
+fn newline_indent_and_outdent() {
+    let mut document = Document::new("    a");
+    document.move_cursor(Movement::DocumentEnd, false);
+    document.newline();
+    assert_eq!(document.text(), "    a\n    ");
+
+    let mut document = Document::new("a\n\nb\nc");
+    document.set_selection(Selection { anchor: 0, head: 5 });
+    document.indent();
+    assert_eq!(document.text(), "    a\n\n    b\nc");
+    document.outdent();
+    assert_eq!(document.text(), "a\n\nb\nc");
+    document.undo();
+    document.undo();
+    assert_eq!(document.text(), "a\n\nb\nc");
+}
+
+#[test]
+fn batch_edits_are_atomic_and_move_the_cursor() {
+    let mut document = Document::new("uno due tre");
+    document.set_selection(Selection::cursor(11));
+    document
+        .apply_edits(vec![edit(8..11, "3"), edit(0..3, "1")])
+        .unwrap();
+    assert_eq!(document.text(), "1 due 3");
+    assert_eq!(document.selection().head, 7);
+    document.undo();
+    assert_eq!(document.text(), "uno due tre");
+    document.redo();
+    assert_eq!(document.text(), "1 due 3");
+
+    let mut document = Document::new("è");
+    assert_eq!(
+        document.apply_edits(vec![edit(0..1, "x")]),
+        Err(EditError::InvalidRange(0..1))
+    );
+    assert!(document.apply_edits(vec![edit(0..9, "x")]).is_err());
+    let mut document = Document::new("abcd");
+    assert_eq!(
+        document.apply_edits(vec![edit(0..3, "x"), edit(2..4, "y")]),
+        Err(EditError::Overlapping)
+    );
+    assert_eq!(document.text(), "abcd");
+    assert!(!document.is_modified());
+}
+
+#[test]
+fn utf16_offsets_round_trip() {
+    let document = Document::new("aè😀b");
+    for (offset, utf16) in [(0, 0), (1, 1), (3, 2), (7, 4), (8, 5)] {
+        assert_eq!(document.to_utf16(offset), utf16);
+        assert_eq!(document.from_utf16(utf16), offset);
+    }
+    assert_eq!(document.from_utf16(99), document.len());
+}
+
+#[test]
+fn files_keep_their_line_endings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.txt");
+    for (contents, ending) in [
+        ("a\r\nb\r\n", LineEnding::Crlf),
+        ("a\nb\n", LineEnding::Lf),
+        ("a\r\nb\n", LineEnding::Lf),
+    ] {
+        fs::write(&path, contents).unwrap();
+        let mut document = Document::open(&path).unwrap();
+        assert_eq!(document.line_ending(), ending);
+        document.save_to(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+    }
+    fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+    assert!(Document::open(&path).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_keeps_symlinks_and_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("script.sh");
+    let link = directory.path().join("link");
+    fs::write(&target, "a").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&target, &link).unwrap();
+    let mut document = Document::open(&link).unwrap();
+    document.insert("b", EditKind::Typing);
+    document.save_to(&link).unwrap();
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "ba");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(document.save_to(&link).is_err());
+}

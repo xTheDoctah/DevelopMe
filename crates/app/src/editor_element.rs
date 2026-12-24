@@ -1,0 +1,414 @@
+//! Disegna solo le righe visibili, quindi il costo non dipende dalla lunghezza del file.
+
+use std::panic::Location;
+
+use developme_core::{DisplayLine, Document};
+use gpui::{
+    App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    InspectorElementId, LayoutId, MouseMoveEvent, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative,
+    size,
+};
+
+use crate::{editor::Editor, theme};
+
+const GUTTER_PADDING: Pixels = px(16.);
+const CURSOR_WIDTH: Pixels = px(2.);
+
+struct VisibleLine {
+    display: DisplayLine,
+    shaped: ShapedLine,
+}
+
+/// Geometria dell'ultimo disegno, per convertire tra punti e offset.
+pub struct EditorLayout {
+    /// Area del testo, senza i numeri di riga.
+    text_bounds: Bounds<Pixels>,
+    scroll_top: f64,
+    scroll_left: Pixels,
+    first_line: usize,
+    lines: Vec<VisibleLine>,
+}
+
+impl EditorLayout {
+    pub fn visible_rows(&self) -> usize {
+        (self.text_bounds.size.height / px(theme::LINE_HEIGHT)) as usize
+    }
+
+    pub fn offset_at(&self, position: Point<Pixels>, document: &Document) -> Option<usize> {
+        let rows = (position.y - self.text_bounds.top()) / px(theme::LINE_HEIGHT);
+        let row = self.scroll_top + f64::from(rows);
+        if row < 0. {
+            return Some(0);
+        }
+        let row = row as usize;
+        if row >= document.line_count() {
+            return Some(document.len());
+        }
+        let start = document.line_start(row);
+        // Trascinando fuori dalla vista si arriva a righe non ancora disegnate.
+        let Some(line) = row
+            .checked_sub(self.first_line)
+            .and_then(|index| self.lines.get(index))
+        else {
+            return Some(start);
+        };
+        let x = position.x - self.text_bounds.left() + self.scroll_left;
+        let column = line
+            .display
+            .from_display(line.shaped.closest_index_for_x(x));
+        Some(document.clip(start + column))
+    }
+
+    pub fn position_of(&self, offset: usize, document: &Document) -> Option<Point<Pixels>> {
+        let row = document.line_of(offset);
+        let line = self.lines.get(row.checked_sub(self.first_line)?)?;
+        let column = line.display.to_display(offset - document.line_start(row));
+        Some(point(
+            self.text_bounds.left() + line.shaped.x_for_index(column) - self.scroll_left,
+            self.row_top(row),
+        ))
+    }
+
+    fn row_top(&self, row: usize) -> Pixels {
+        self.text_bounds.top() + px(((row as f64 - self.scroll_top) as f32) * theme::LINE_HEIGHT)
+    }
+}
+
+type MouseMoveListener = Box<dyn Fn(&MouseMoveEvent, &mut Window, &mut App)>;
+
+pub struct EditorElement {
+    editor: Entity<Editor>,
+    on_mouse_move: Option<MouseMoveListener>,
+}
+
+impl EditorElement {
+    pub fn new(
+        editor: Entity<Editor>,
+        on_mouse_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            editor,
+            on_mouse_move: Some(Box::new(on_mouse_move)),
+        }
+    }
+}
+
+pub struct Prepaint {
+    layout: EditorLayout,
+    numbers: Vec<ShapedLine>,
+    current_line: Option<PaintQuad>,
+    selections: Vec<PaintQuad>,
+    cursor: Option<PaintQuad>,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Prepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Prepaint {
+        self.editor
+            .update(cx, |editor, _| prepaint(editor, bounds, window))
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        prepaint: &mut Prepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus = self.editor.read(cx).focus.clone();
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+        // A livello di finestra: la selezione continua anche fuori dall'editor.
+        if let Some(listener) = self.on_mouse_move.take() {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase.bubble() {
+                    listener(event, window, cx);
+                }
+            });
+        }
+
+        let layout = &prepaint.layout;
+        let line_height = px(theme::LINE_HEIGHT);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(quad) = prepaint.current_line.take() {
+                window.paint_quad(quad);
+            }
+            for (index, number) in prepaint.numbers.iter().enumerate() {
+                let right = layout.text_bounds.left() - GUTTER_PADDING;
+                let origin = point(
+                    right - number.width(),
+                    layout.row_top(layout.first_line + index),
+                );
+                number
+                    .paint(origin, line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
+        });
+        // Il cursore a inizio riga resta visibile per intero.
+        let mut text_mask = layout.text_bounds;
+        text_mask.origin.x -= CURSOR_WIDTH;
+        text_mask.size.width += CURSOR_WIDTH;
+        window.with_content_mask(Some(ContentMask { bounds: text_mask }), |window| {
+            for quad in prepaint.selections.drain(..) {
+                window.paint_quad(quad);
+            }
+            for (index, line) in layout.lines.iter().enumerate() {
+                let origin = point(
+                    layout.text_bounds.left() - layout.scroll_left,
+                    layout.row_top(layout.first_line + index),
+                );
+                line.shaped
+                    .paint(origin, line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
+            if focus.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+        });
+    }
+}
+
+fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) -> Prepaint {
+    let line_height = px(theme::LINE_HEIGHT);
+    let style = window.text_style();
+    let font_size = px(theme::FONT_SIZE);
+    let shape = |text: String, color: gpui::Rgba, marked: Option<std::ops::Range<usize>>| {
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: color.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs: Vec<_> = match marked {
+            None => vec![run],
+            Some(marked) => {
+                let underline = UnderlineStyle {
+                    color: Some(run.color),
+                    thickness: px(1.),
+                    wavy: false,
+                };
+                let tail = text.len() - marked.end;
+                [
+                    TextRun {
+                        len: marked.start,
+                        ..run.clone()
+                    },
+                    TextRun {
+                        len: marked.len(),
+                        underline: Some(underline),
+                        ..run.clone()
+                    },
+                    TextRun { len: tail, ..run },
+                ]
+                .into_iter()
+                .filter(|run| run.len > 0)
+                .collect()
+            }
+        };
+        window
+            .text_system()
+            .shape_line(SharedString::from(text), font_size, &runs, None)
+    };
+
+    let document = &editor.document;
+    let line_count = document.line_count();
+    let digits = line_count.to_string().len().max(3);
+    let gutter = shape("0".repeat(digits), theme::muted(), None).width() + GUTTER_PADDING * 2.;
+    let text_bounds = Bounds::from_corners(
+        point((bounds.left() + gutter).min(bounds.right()), bounds.top()),
+        bounds.bottom_right(),
+    );
+
+    let selection = document.selection();
+    let cursor_row = document.line_of(selection.head);
+    let rows = f64::from(text_bounds.size.height / line_height);
+    if editor.reveal_cursor {
+        let row = cursor_row as f64;
+        editor.scroll_top = editor.scroll_top.max(row + 1. - rows).min(row);
+    }
+    editor.scroll_top = editor.scroll_top.clamp(0., (line_count - 1) as f64);
+
+    let first_line = editor.scroll_top as usize;
+    let last_line = ((editor.scroll_top + rows).ceil() as usize).clamp(first_line + 1, line_count);
+    let lines: Vec<_> = (first_line..last_line)
+        .map(|row| {
+            let text = document.line_text(row);
+            let display = DisplayLine::new(&text);
+            let start = document.line_start(row);
+            let marked = editor.marked.as_ref().and_then(|marked| {
+                let from = marked.start.max(start);
+                let to = marked.end.min(start + text.len());
+                (from < to)
+                    .then(|| display.to_display(from - start)..display.to_display(to - start))
+            });
+            VisibleLine {
+                shaped: shape(display.text.clone(), theme::text(), marked),
+                display,
+            }
+        })
+        .collect();
+
+    let cursor_x = cursor_row
+        .checked_sub(first_line)
+        .and_then(|index| lines.get(index))
+        .map(|line| {
+            let column = selection.head - document.line_start(cursor_row);
+            line.shaped.x_for_index(line.display.to_display(column))
+        });
+    let width = text_bounds.size.width;
+    let margin = px(24.).min(width / 2.);
+    if editor.reveal_cursor
+        && let Some(x) = cursor_x
+    {
+        let left = if x < width - margin {
+            px(0.)
+        } else {
+            x + margin - width
+        };
+        editor.scroll_left = editor.scroll_left.max(left).min((x - margin).max(px(0.)));
+    }
+    editor.reveal_cursor = false;
+    let widest = lines
+        .iter()
+        .map(|line| line.shaped.width())
+        .fold(px(0.), Pixels::max);
+    editor.scroll_left = editor
+        .scroll_left
+        .clamp(px(0.), (widest + margin - width).max(px(0.)));
+
+    let layout = EditorLayout {
+        text_bounds,
+        scroll_top: editor.scroll_top,
+        scroll_left: editor.scroll_left,
+        first_line,
+        lines,
+    };
+
+    let range = selection.range();
+    let text_left = text_bounds.left() - layout.scroll_left;
+    let mut selections = Vec::new();
+    if !range.is_empty() {
+        for (index, line) in layout.lines.iter().enumerate() {
+            let row = first_line + index;
+            let start = document.line_start(row);
+            let end = start + document.line_text(row).len();
+            if range.end < start || range.start > end {
+                continue;
+            }
+            let x = |offset: usize| {
+                line.shaped
+                    .x_for_index(line.display.to_display(offset - start))
+            };
+            let from = x(range.start.max(start));
+            // Un piccolo margine mostra che anche l'a capo è selezionato.
+            let to = if range.end > end {
+                x(end) + px(6.)
+            } else {
+                x(range.end)
+            };
+            if to > from {
+                selections.push(fill(
+                    Bounds::new(
+                        point(text_left + from, layout.row_top(row)),
+                        size(to - from, line_height),
+                    ),
+                    theme::selection(),
+                ));
+            }
+        }
+    }
+
+    let cursor = cursor_x.map(|x| {
+        fill(
+            Bounds::new(
+                point(text_left + x, layout.row_top(cursor_row)),
+                size(CURSOR_WIDTH, line_height),
+            ),
+            theme::accent(),
+        )
+    });
+    let current_line = (range.is_empty() && cursor_x.is_some()).then(|| {
+        fill(
+            Bounds::new(
+                point(bounds.left(), layout.row_top(cursor_row)),
+                size(bounds.size.width, line_height),
+            ),
+            theme::current_line(),
+        )
+    });
+    let numbers = (first_line..last_line)
+        .map(|row| {
+            let color = if row == cursor_row {
+                theme::text()
+            } else {
+                theme::muted()
+            };
+            shape((row + 1).to_string(), color, None)
+        })
+        .collect();
+
+    // Serve sia al disegno sia, dopo, a mouse e IME.
+    editor.layout = Some(EditorLayout {
+        text_bounds: layout.text_bounds,
+        scroll_top: layout.scroll_top,
+        scroll_left: layout.scroll_left,
+        first_line,
+        lines: layout
+            .lines
+            .iter()
+            .map(|line| VisibleLine {
+                display: line.display.clone(),
+                shaped: line.shaped.clone(),
+            })
+            .collect(),
+    });
+    Prepaint {
+        layout,
+        numbers,
+        current_line,
+        selections,
+        cursor,
+    }
+}

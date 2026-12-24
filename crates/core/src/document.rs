@@ -1,0 +1,578 @@
+use std::{
+    fmt, fs, io,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{LineEnding, Movement, TAB_WIDTH, file};
+
+/// `anchor` resta ferma mentre `head`, il cursore, si muove.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Selection {
+    pub fn cursor(offset: usize) -> Self {
+        Self {
+            anchor: offset,
+            head: offset,
+        }
+    }
+
+    pub fn range(self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// Decide quali modifiche consecutive si annullano insieme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    Typing,
+    Deleting,
+    /// Testo provvisorio di un metodo di input (accenti, cinese, giapponese...).
+    Composing,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    InvalidRange(Range<usize>),
+    Overlapping,
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRange(range) => write!(f, "intervallo non valido: {range:?}"),
+            Self::Overlapping => write!(f, "modifiche sovrapposte"),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+#[derive(Debug)]
+struct Change {
+    start: usize,
+    removed: String,
+    inserted: String,
+}
+
+#[derive(Debug)]
+struct Transaction {
+    changes: Vec<Change>,
+    before: Selection,
+    after: Selection,
+    kind: EditKind,
+}
+
+#[derive(Debug)]
+pub struct Document {
+    rope: Rope,
+    selection: Selection,
+    /// Colonna da mantenere attraversando righe più corte.
+    goal_column: Option<usize>,
+    undo: Vec<Transaction>,
+    redo: Vec<Transaction>,
+    /// Profondità di `undo` che corrisponde al file su disco.
+    saved_at: Option<usize>,
+    path: Option<PathBuf>,
+    line_ending: LineEnding,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl Document {
+    pub fn new(text: &str) -> Self {
+        Self {
+            rope: Rope::from_str(text),
+            selection: Selection::default(),
+            goal_column: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            saved_at: Some(0),
+            path: None,
+            line_ending: LineEnding::native(),
+        }
+    }
+
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let (text, line_ending) = file::decode(fs::read(path)?)?;
+        Ok(Self {
+            path: Some(path.to_owned()),
+            line_ending,
+            ..Self::new(&text)
+        })
+    }
+
+    /// Un documento vuoto che verrà creato in `path` al primo salvataggio.
+    pub fn new_at(path: &Path) -> Self {
+        Self {
+            path: Some(path.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        file::write(path, &file::encode(self.text(), self.line_ending))?;
+        self.path = Some(path.to_owned());
+        self.saved_at = Some(self.undo.len());
+        Ok(())
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.saved_at != Some(self.undo.len())
+    }
+
+    // --- Lettura ---
+
+    pub fn len(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> String {
+        self.rope.byte_slice(range).to_string()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(offset)
+    }
+
+    pub fn line_start(&self, line: usize) -> usize {
+        self.rope.line_to_byte(line)
+    }
+
+    /// Il testo della riga senza `\n`.
+    pub fn line_text(&self, line: usize) -> String {
+        let mut text = self.rope.line(line).to_string();
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        text
+    }
+
+    /// Riga e colonna del cursore, a partire da 1.
+    pub fn cursor_position(&self) -> (usize, usize) {
+        let line = self.line_of(self.selection.head);
+        (line + 1, self.column_of(self.selection.head) + 1)
+    }
+
+    pub fn to_utf16(&self, offset: usize) -> usize {
+        self.rope.char_to_utf16_cu(self.rope.byte_to_char(offset))
+    }
+
+    pub fn from_utf16(&self, offset: usize) -> usize {
+        let offset = offset.min(self.rope.len_utf16_cu());
+        self.rope.char_to_byte(self.rope.utf16_cu_to_char(offset))
+    }
+
+    /// Porta un offset qualsiasi al confine di carattere valido precedente.
+    pub fn clip(&self, offset: usize) -> usize {
+        let offset = offset.min(self.len());
+        self.rope.char_to_byte(self.rope.byte_to_char(offset))
+    }
+
+    fn column_of(&self, offset: usize) -> usize {
+        let line = self.line_of(offset);
+        self.line_text(line)[..offset - self.line_start(line)]
+            .graphemes(true)
+            .count()
+    }
+
+    fn offset_at(&self, line: usize, column: usize) -> usize {
+        let text = self.line_text(line);
+        self.line_start(line)
+            + text
+                .grapheme_indices(true)
+                .nth(column)
+                .map_or(text.len(), |(index, _)| index)
+    }
+
+    // --- Selezione ---
+
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.slice(self.selection.range())
+    }
+
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.selection = Selection {
+            anchor: self.clip(selection.anchor),
+            head: self.clip(selection.head),
+        };
+        self.goal_column = None;
+    }
+
+    pub fn move_cursor(&mut self, movement: Movement, extend: bool) {
+        let range = self.selection.range();
+        let mut goal = None;
+        let head = match movement {
+            Movement::Left if !extend && !range.is_empty() => range.start,
+            Movement::Right if !extend && !range.is_empty() => range.end,
+            Movement::Lines(delta) => {
+                let head = self.selection.head;
+                let column = self.goal_column.unwrap_or_else(|| self.column_of(head));
+                goal = Some(column);
+                match self.line_of(head).checked_add_signed(delta) {
+                    None => 0,
+                    Some(line) if line >= self.line_count() => self.len(),
+                    Some(line) => self.offset_at(line, column),
+                }
+            }
+            _ => self.target(self.selection.head, movement),
+        };
+        self.selection = Selection {
+            anchor: if extend { self.selection.anchor } else { head },
+            head,
+        };
+        self.goal_column = goal;
+    }
+
+    pub fn select_all(&mut self) {
+        self.set_selection(Selection {
+            anchor: 0,
+            head: self.len(),
+        });
+    }
+
+    pub fn select_word_at(&mut self, offset: usize) {
+        let offset = self.clip(offset);
+        let line = self.line_of(offset);
+        let start = self.line_start(line);
+        let text = self.line_text(line);
+        let word = text
+            .split_word_bound_indices()
+            .take_while(|(index, _)| *index <= offset - start)
+            .last();
+        if let Some((index, word)) = word {
+            let anchor = start + index;
+            self.set_selection(Selection {
+                anchor,
+                head: anchor + word.len(),
+            });
+        }
+    }
+
+    /// Seleziona la riga, `\n` compreso.
+    pub fn select_line_at(&mut self, offset: usize) {
+        let line = self.line_of(self.clip(offset));
+        self.set_selection(Selection {
+            anchor: self.line_start(line),
+            head: self.line_end(line),
+        });
+    }
+
+    /// Inizio della riga successiva, o fine del documento.
+    fn line_end(&self, line: usize) -> usize {
+        if line + 1 < self.line_count() {
+            self.line_start(line + 1)
+        } else {
+            self.len()
+        }
+    }
+
+    // --- Modifica ---
+
+    /// Sostituisce la selezione.
+    pub fn insert(&mut self, text: &str, kind: EditKind) {
+        self.replace(self.selection.range(), text, kind);
+    }
+
+    /// Sostituisce `range` e mette il cursore dopo il testo inserito.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
+        let range = self.clip(range.start)..self.clip(range.end.max(range.start));
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        let after = Selection::cursor(range.start + text.len());
+        let merge = self.can_merge(&range, text, kind);
+        let before = self.selection;
+        let change = self.apply(range, text);
+        self.record(vec![change], before, after, kind, merge);
+    }
+
+    /// Applica più modifiche come un solo passo di annullamento. Gli intervalli si
+    /// riferiscono al testo attuale. Se uno non è valido, non cambia nulla.
+    pub fn apply_edits(&mut self, mut edits: Vec<TextEdit>) -> Result<(), EditError> {
+        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        for edit in &edits {
+            let Range { start, end } = edit.range;
+            if start > end || end > self.len() || self.clip(start) != start || self.clip(end) != end
+            {
+                return Err(EditError::InvalidRange(edit.range.clone()));
+            }
+        }
+        if edits
+            .windows(2)
+            .any(|pair| pair[0].range.end > pair[1].range.start)
+        {
+            return Err(EditError::Overlapping);
+        }
+        edits.retain(|edit| self.slice(edit.range.clone()) != edit.text);
+        if edits.is_empty() {
+            return Ok(());
+        }
+
+        let before = self.selection;
+        let after = Selection {
+            anchor: shift(before.anchor, &edits),
+            head: shift(before.head, &edits),
+        };
+        // Dal fondo, così gli intervalli precedenti restano validi.
+        let changes = edits
+            .into_iter()
+            .rev()
+            .map(|edit| self.apply(edit.range, &edit.text))
+            .collect();
+        self.record(changes, before, after, EditKind::Other, false);
+        // Un offset spostato può cadere a metà carattere nel testo nuovo.
+        self.set_selection(after);
+        Ok(())
+    }
+
+    pub fn delete(&mut self, movement: Movement) {
+        let range = if self.selection.is_empty() {
+            let head = self.selection.head;
+            let target = self.target(head, movement);
+            head.min(target)..head.max(target)
+        } else {
+            self.selection.range()
+        };
+        self.replace(range, "", EditKind::Deleting);
+    }
+
+    /// Va a capo mantenendo l'indentazione.
+    pub fn newline(&mut self) {
+        let start = self.selection.range().start;
+        let line = self.line_of(start);
+        let indent: String = self.line_text(line)[..start - self.line_start(line)]
+            .chars()
+            .take_while(|ch| matches!(ch, ' ' | '\t'))
+            .collect();
+        self.insert(&format!("\n{indent}"), EditKind::Other);
+    }
+
+    /// Inserisce spazi fino al prossimo tab stop, o indenta le righe selezionate.
+    pub fn indent(&mut self) {
+        let range = self.selection.range();
+        if self.line_of(range.start) == self.line_of(range.end) {
+            let line = self.line_of(range.start);
+            let before = self.slice(self.line_start(line)..range.start);
+            let column = crate::DisplayLine::new(&before).text.chars().count();
+            let width = TAB_WIDTH - column % TAB_WIDTH;
+            self.insert(&" ".repeat(width), EditKind::Typing);
+            return;
+        }
+        let edits = self
+            .selected_lines()
+            .filter(|line| !self.line_text(*line).is_empty())
+            .map(|line| {
+                let start = self.line_start(line);
+                TextEdit {
+                    range: start..start,
+                    text: " ".repeat(TAB_WIDTH),
+                }
+            })
+            .collect();
+        self.apply_edits(edits).expect("inizi di riga distinti");
+    }
+
+    pub fn outdent(&mut self) {
+        let edits = self
+            .selected_lines()
+            .filter_map(|line| {
+                let text = self.line_text(line);
+                let width = if text.starts_with('\t') {
+                    1
+                } else {
+                    text.bytes()
+                        .take(TAB_WIDTH)
+                        .take_while(|byte| *byte == b' ')
+                        .count()
+                };
+                let start = self.line_start(line);
+                (width > 0).then(|| TextEdit {
+                    range: start..start + width,
+                    text: String::new(),
+                })
+            })
+            .collect();
+        self.apply_edits(edits).expect("inizi di riga distinti");
+    }
+
+    /// Se la selezione finisce a inizio riga, quella riga è esclusa.
+    fn selected_lines(&self) -> std::ops::RangeInclusive<usize> {
+        let range = self.selection.range();
+        let first = self.line_of(range.start);
+        let last = self.line_of(range.end);
+        if last > first && self.line_start(last) == range.end {
+            first..=last - 1
+        } else {
+            first..=last
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(transaction) = self.undo.pop() else {
+            return false;
+        };
+        for change in transaction.changes.iter().rev() {
+            let end = change.start + change.inserted.len();
+            self.splice(change.start..end, &change.removed);
+        }
+        self.set_selection(transaction.before);
+        self.redo.push(transaction);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(transaction) = self.redo.pop() else {
+            return false;
+        };
+        for change in &transaction.changes {
+            let end = change.start + change.removed.len();
+            self.splice(change.start..end, &change.inserted);
+        }
+        self.set_selection(transaction.after);
+        self.undo.push(transaction);
+        true
+    }
+
+    fn can_merge(&self, range: &Range<usize>, text: &str, kind: EditKind) -> bool {
+        let Some(last) = self.undo.last() else {
+            return false;
+        };
+        // Unire a una transazione già salvata farebbe sembrare pulito il documento.
+        if last.kind != kind || !self.redo.is_empty() || self.saved_at == Some(self.undo.len()) {
+            return false;
+        }
+        let cursor = last.after.head;
+        match kind {
+            EditKind::Typing => {
+                let after_space = last
+                    .changes
+                    .last()
+                    .is_some_and(|change| change.inserted.ends_with(char::is_whitespace));
+                let starts_word = after_space && !text.starts_with(char::is_whitespace);
+                range.is_empty() && range.start == cursor && !text.contains('\n') && !starts_word
+            }
+            EditKind::Deleting => {
+                last.after == self.selection && (range.end == cursor || range.start == cursor)
+            }
+            EditKind::Composing => true,
+            EditKind::Other => false,
+        }
+    }
+
+    /// Chiude il gruppo corrente: la prossima modifica si annulla da sola.
+    pub fn seal_undo_group(&mut self) {
+        if let Some(last) = self.undo.last_mut() {
+            last.kind = EditKind::Other;
+        }
+    }
+
+    fn record(
+        &mut self,
+        changes: Vec<Change>,
+        before: Selection,
+        after: Selection,
+        kind: EditKind,
+        merge: bool,
+    ) {
+        if merge && let Some(last) = self.undo.last_mut() {
+            last.changes.extend(changes);
+            last.after = after;
+        } else {
+            // Il punto salvato era tra i passi annullati, che ora spariscono.
+            if self.saved_at.is_some_and(|saved| saved > self.undo.len()) {
+                self.saved_at = None;
+            }
+            self.redo.clear();
+            self.undo.push(Transaction {
+                changes,
+                before,
+                after,
+                kind,
+            });
+        }
+        self.selection = after;
+        self.goal_column = None;
+    }
+
+    fn apply(&mut self, range: Range<usize>, text: &str) -> Change {
+        let removed = self.slice(range.clone());
+        let start = range.start;
+        self.splice(range, text);
+        Change {
+            start,
+            removed,
+            inserted: text.to_owned(),
+        }
+    }
+
+    fn splice(&mut self, range: Range<usize>, text: &str) {
+        let start = self.rope.byte_to_char(range.start);
+        let end = self.rope.byte_to_char(range.end);
+        self.rope.remove(start..end);
+        self.rope.insert(start, text);
+    }
+}
+
+/// Dove finisce `offset` dopo le modifiche, ordinate e non sovrapposte.
+fn shift(offset: usize, edits: &[TextEdit]) -> usize {
+    let mut delta = 0isize;
+    for edit in edits {
+        if edit.range.end <= offset {
+            delta += edit.text.len() as isize - edit.range.len() as isize;
+        } else {
+            if edit.range.start < offset {
+                let inside = (offset - edit.range.start).min(edit.text.len());
+                return edit.range.start.strict_add_signed(delta) + inside;
+            }
+            break;
+        }
+    }
+    offset.strict_add_signed(delta)
+}

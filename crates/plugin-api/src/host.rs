@@ -1,0 +1,119 @@
+use std::{collections::HashSet, fmt};
+
+use crate::{API_VERSION, Action, Command, DocumentSnapshot, Event, Manifest, Plugin};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegisterError {
+    IncompatibleApi { plugin: String, version: u32 },
+    DuplicatePlugin(String),
+    DuplicateCommand { plugin: String, command: String },
+}
+
+impl fmt::Display for RegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IncompatibleApi { plugin, version } => write!(
+                f,
+                "il plugin {plugin} usa l'API {version}, l'editor la {API_VERSION}"
+            ),
+            Self::DuplicatePlugin(plugin) => write!(f, "plugin già registrato: {plugin}"),
+            Self::DuplicateCommand { plugin, command } => {
+                write!(
+                    f,
+                    "il plugin {plugin} dichiara due volte il comando {command}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for RegisterError {}
+
+#[derive(Default)]
+pub struct PluginHost {
+    plugins: Vec<(Manifest, Box<dyn Plugin>)>,
+}
+
+impl PluginHost {
+    pub fn register(&mut self, plugin: Box<dyn Plugin>) -> Result<(), RegisterError> {
+        let manifest = plugin.manifest();
+        if manifest.api_version != API_VERSION {
+            return Err(RegisterError::IncompatibleApi {
+                plugin: manifest.id,
+                version: manifest.api_version,
+            });
+        }
+        if self
+            .plugins
+            .iter()
+            .any(|(known, _)| known.id == manifest.id)
+        {
+            return Err(RegisterError::DuplicatePlugin(manifest.id));
+        }
+        let mut seen = HashSet::new();
+        if let Some(command) = manifest
+            .commands
+            .iter()
+            .find(|command| !seen.insert(&command.id))
+        {
+            return Err(RegisterError::DuplicateCommand {
+                command: command.id.clone(),
+                plugin: manifest.id.clone(),
+            });
+        }
+        self.plugins.push((manifest, plugin));
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
+    /// I comandi di tutti i plugin, ciascuno con il manifest di chi lo offre.
+    pub fn commands(&self) -> impl Iterator<Item = (&Manifest, &Command)> {
+        self.plugins.iter().flat_map(|(manifest, _)| {
+            manifest
+                .commands
+                .iter()
+                .map(move |command| (manifest, command))
+        })
+    }
+
+    pub fn run_command(
+        &mut self,
+        plugin: &str,
+        command: &str,
+        document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let (manifest, plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|(manifest, _)| manifest.id == plugin)
+            .ok_or_else(|| format!("plugin sconosciuto: {plugin}"))?;
+        if !manifest.commands.iter().any(|known| known.id == command) {
+            return Err(format!("{}: comando sconosciuto: {command}", manifest.name));
+        }
+        plugin
+            .run_command(command, document)
+            .map_err(|error| format!("{}: {error}", manifest.name))
+    }
+
+    /// Consegna l'evento a un plugin alla volta. `apply` riceve ogni risposta e
+    /// restituisce il documento aggiornato, che è quello visto dal plugin successivo.
+    pub fn emit(
+        &mut self,
+        event: Event,
+        mut document: DocumentSnapshot,
+        mut apply: impl FnMut(&Manifest, Result<Vec<Action>, String>) -> DocumentSnapshot,
+    ) {
+        for (manifest, plugin) in &mut self.plugins {
+            let response = plugin
+                .on_event(event, &document)
+                .map_err(|error| format!("{}: {error}", manifest.name));
+            if response.as_ref().is_ok_and(Vec::is_empty) {
+                continue;
+            }
+            document = apply(manifest, response);
+        }
+    }
+}

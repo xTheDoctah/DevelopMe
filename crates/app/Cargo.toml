@@ -1,0 +1,16 @@
+[package]
+name = "developme"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+developme-core.workspace = true
+developme-plugin-api.workspace = true
+developme-plugin-text-tools.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

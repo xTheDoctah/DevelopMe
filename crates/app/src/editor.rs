@@ -1,0 +1,379 @@
+//! Vista dell'editor: traduce input e azioni in modifiche al [`Document`].
+
+use std::ops::Range;
+
+use developme_core::{Document, EditKind, Movement, Selection};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, UTF16Selection,
+    Window, div, point, prelude::*, px,
+};
+
+use crate::{
+    commands::*,
+    editor_element::{EditorElement, EditorLayout},
+    theme,
+};
+
+pub struct Editor {
+    pub document: Document,
+    pub focus: FocusHandle,
+    pub font: String,
+    /// Testo provvisorio del metodo di input, sottolineato.
+    pub marked: Option<Range<usize>>,
+    /// Prima riga visibile, con la parte frazionaria. In righe e non in pixel, per
+    /// restare precisa anche nei file enormi.
+    pub scroll_top: f64,
+    pub scroll_left: Pixels,
+    /// Al prossimo disegno, scorri finché il cursore è visibile.
+    pub reveal_cursor: bool,
+    pub layout: Option<EditorLayout>,
+    selecting: bool,
+}
+
+impl Editor {
+    pub fn new(document: Document, cx: &mut Context<Self>) -> Self {
+        Self {
+            document,
+            focus: cx.focus_handle(),
+            font: theme::monospace_font(cx),
+            marked: None,
+            scroll_top: 0.,
+            scroll_left: px(0.),
+            reveal_cursor: true,
+            layout: None,
+            selecting: false,
+        }
+    }
+
+    pub fn set_document(&mut self, document: Document, window: &Window, cx: &mut Context<Self>) {
+        self.document = document;
+        self.scroll_top = 0.;
+        self.scroll_left = px(0.);
+        self.selecting = false;
+        self.changed(window, cx);
+    }
+
+    /// Da chiamare dopo ogni modifica del testo o del cursore fatta fuori dall'IME.
+    pub fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.reveal_cursor = true;
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    fn edit(&mut self, window: &Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut Document)) {
+        edit(&mut self.document);
+        self.changed(window, cx);
+    }
+
+    fn move_page(&mut self, action: &MovePage, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self
+            .layout
+            .as_ref()
+            .map_or(1, |layout| layout.visible_rows().max(2) - 1);
+        let rows = rows as isize * if action.down { 1 } else { -1 };
+        self.edit(window, cx, |document| {
+            document.move_cursor(Movement::Lines(rows), action.extend)
+        });
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.document.selection().is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.document.selected_text()));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document.selection().is_empty() {
+            self.copy(&Copy, window, cx);
+            self.edit(window, cx, |document| document.insert("", EditKind::Other));
+        }
+    }
+
+    fn paste_clipboard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let text = text.replace("\r\n", "\n");
+            self.edit(window, cx, |document| {
+                document.insert(&text, EditKind::Other)
+            });
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(offset) = self.offset_at(event.position) else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        self.selecting = event.click_count == 1;
+        self.edit(window, cx, |document| match event.click_count {
+            2 => document.select_word_at(offset),
+            3.. => document.select_line_at(offset),
+            _ if event.modifiers.shift => {
+                let anchor = document.selection().anchor;
+                document.set_selection(Selection {
+                    anchor,
+                    head: offset,
+                });
+            }
+            _ => document.set_selection(Selection::cursor(offset)),
+        });
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+            return;
+        }
+        if let Some(head) = self.offset_at(event.position) {
+            self.edit(window, cx, |document| {
+                let anchor = document.selection().anchor;
+                document.set_selection(Selection { anchor, head });
+            });
+        }
+    }
+
+    /// I limiti superiori si applicano al disegno, quando le misure sono note.
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let line_height = px(theme::LINE_HEIGHT);
+        let mut delta = event.delta.pixel_delta(line_height);
+        if event.modifiers.shift && delta.x == px(0.) {
+            delta = point(delta.y, px(0.));
+        }
+        // Una tacca della rotella vale tre righe.
+        let speed = if event.delta.precise() { 1. } else { 3. };
+        self.scroll_top = (self.scroll_top - f64::from(delta.y / line_height) * speed).max(0.);
+        self.scroll_left = (self.scroll_left - delta.x * speed as f32).max(px(0.));
+        cx.notify();
+    }
+
+    fn offset_at(&self, position: Point<Pixels>) -> Option<usize> {
+        self.layout.as_ref()?.offset_at(position, &self.document)
+    }
+
+    fn utf16_range(&self, range: &Range<usize>) -> Range<usize> {
+        self.document.to_utf16(range.start)..self.document.to_utf16(range.end)
+    }
+
+    fn byte_range(&self, range: &Range<usize>) -> Range<usize> {
+        let start = self.document.from_utf16(range.start);
+        start..self.document.from_utf16(range.end).max(start)
+    }
+
+    fn input_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        range
+            .map(|range| self.byte_range(&range))
+            .or_else(|| self.marked.clone())
+            .unwrap_or_else(|| self.document.selection().range())
+    }
+}
+
+/// Input di testo del sistema: tastiera, tasti morti, IME.
+impl EntityInputHandler for Editor {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.byte_range(&range);
+        actual.replace(self.utf16_range(&range));
+        Some(self.document.slice(range))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let selection = self.document.selection();
+        Some(UTF16Selection {
+            range: self.utf16_range(&selection.range()),
+            reversed: selection.head < selection.anchor,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.byte_range(&range);
+        self.document.set_selection(Selection {
+            anchor: range.start,
+            head: range.end,
+        });
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.document.to_utf16(self.document.len()))
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|range| self.utf16_range(range))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            self.document.seal_undo_group();
+        }
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.input_range(range);
+        let composing = self.marked.is_some();
+        let kind = if composing {
+            EditKind::Composing
+        } else {
+            EditKind::Typing
+        };
+        self.document.replace(range, text, kind);
+        if composing {
+            self.document.seal_undo_group();
+        }
+        self.changed(window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.input_range(range);
+        let start = range.start;
+        self.document.replace(range, text, EditKind::Composing);
+        if let Some(selected) = selected {
+            let base = self.document.to_utf16(start);
+            let selected = self.byte_range(&(base + selected.start..base + selected.end));
+            self.document.set_selection(Selection {
+                anchor: selected.start,
+                head: selected.end,
+            });
+        }
+        self.changed(window, cx);
+        if text.is_empty() {
+            self.document.seal_undo_group();
+        } else {
+            self.marked = Some(start..start + text.len());
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let range = self.byte_range(&range);
+        let layout = self.layout.as_ref()?;
+        let start = layout.position_of(range.start, &self.document)?;
+        let end = layout
+            .position_of(range.end, &self.document)
+            .unwrap_or(start);
+        let bottom = point(end.x.max(start.x), start.y + px(theme::LINE_HEIGHT));
+        Some(Bounds::from_corners(start, bottom))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.offset_at(point)
+            .map(|offset| self.document.to_utf16(offset))
+    }
+}
+
+impl Focusable for Editor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .key_context("Editor")
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .bg(theme::background())
+            .text_color(theme::text())
+            .font_family(self.font.clone())
+            .text_size(px(theme::FONT_SIZE))
+            .line_height(px(theme::LINE_HEIGHT))
+            .on_action(cx.listener(|this, action: &Move, window, cx| {
+                this.edit(window, cx, |document| {
+                    document.move_cursor(action.movement, action.extend)
+                })
+            }))
+            .on_action(cx.listener(Self::move_page))
+            .on_action(cx.listener(|this, _: &Backspace, window, cx| {
+                this.edit(window, cx, |document| document.delete(Movement::Left))
+            }))
+            .on_action(cx.listener(|this, _: &Delete, window, cx| {
+                this.edit(window, cx, |document| document.delete(Movement::Right))
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWord, window, cx| {
+                this.edit(window, cx, |document| document.delete(Movement::WordLeft))
+            }))
+            .on_action(
+                cx.listener(|this, _: &Newline, window, cx| {
+                    this.edit(window, cx, Document::newline)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &Indent, window, cx| this.edit(window, cx, Document::indent)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Outdent, window, cx| {
+                    this.edit(window, cx, Document::outdent)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                this.document.select_all();
+                window.notify_text_selection_changed(&this.focus);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| {
+                this.edit(window, cx, |document| {
+                    document.undo();
+                })
+            }))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| {
+                this.edit(window, cx, |document| {
+                    document.redo();
+                })
+            }))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste_clipboard))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(Self::scroll))
+            .child(EditorElement::new(
+                cx.entity(),
+                cx.listener(Self::mouse_move),
+            ))
+    }
+}
