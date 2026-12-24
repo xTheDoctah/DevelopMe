@@ -3,6 +3,7 @@
 
 mod commands;
 mod console;
+mod detect;
 mod docks;
 mod editor;
 mod editor_element;

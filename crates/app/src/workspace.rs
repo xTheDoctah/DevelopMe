@@ -21,6 +21,7 @@ use gpui::{
 use crate::{
     commands::{self, *},
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
+    detect,
     docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
@@ -38,6 +39,9 @@ use crate::{
     theme,
     widgets::icon_button,
 };
+
+/// La voce che esegue il file aperto, qualunque sia.
+const CURRENT_FILE: &str = "File corrente";
 
 struct Message {
     text: SharedString,
@@ -685,14 +689,31 @@ impl Workspace {
                 Vec::new()
             }
         };
-        let detected = run::detect(&project).into_iter().filter(|detected| {
-            !(configurations.iter())
-                .any(|saved| saved.name == detected.name || saved.command == detected.command)
+        let detected = detect::project(&project).into_iter().filter(|detected| {
+            !(configurations.iter()).any(|saved| {
+                saved.name == detected.name
+                    || (saved.command == detected.command && saved.directory == detected.directory)
+            })
         });
         let detected: Vec<_> = detected.collect();
         configurations.extend(detected);
         self.configurations = configurations;
         cx.notify();
+    }
+
+    /// Come eseguire il file aperto nell'editor, se si può.
+    pub fn current_file(&self, cx: &App) -> Option<RunConfiguration> {
+        let path = self.editor().read(cx).document.path()?;
+        let project = self.project(cx)?;
+        path.starts_with(&project)
+            .then(|| detect::file(&project, path))?
+    }
+
+    fn runs_current_file(&self) -> bool {
+        match &self.selected_run {
+            Some(name) if name == CURRENT_FILE => true,
+            _ => self.configurations.is_empty(),
+        }
     }
 
     fn selected_configuration(&self) -> Option<&RunConfiguration> {
@@ -702,13 +723,23 @@ impl Workspace {
     }
 
     fn run_selected(&mut self, _: &RunSelected, window: &mut Window, cx: &mut Context<Self>) {
+        // Si esegue ciò che si vede nell'editor, anche senza salvataggio automatico.
+        self.save_quietly(window, cx);
+        if self.runs_current_file() {
+            if let (Some(file), Some(project)) = (self.current_file(cx), self.project(cx)) {
+                self.run_in_console(file.console(&project), window, cx);
+                return;
+            }
+            if self.selected_run.as_deref() == Some(CURRENT_FILE) {
+                self.show("Questo file non si può eseguire da solo", true, cx);
+                return;
+            }
+        }
         let selected = self.selected_configuration().cloned();
         let (Some(configuration), Some(project)) = (selected, self.project(cx)) else {
             self.edit_configurations(&EditRunConfigurations, window, cx);
             return;
         };
-        // Si esegue ciò che si vede nell'editor, anche senza salvataggio automatico.
-        self.save_quietly(window, cx);
         self.selected_run = Some(configuration.name.clone());
         self.run_in_console(configuration.console(&project), window, cx);
     }
@@ -726,8 +757,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Il programma può aver cambiato dei file.
+        // Il programma può aver cambiato dei file, o creato un ambiente di Python.
         self.refresh_tree(cx);
+        self.reload_configurations(cx);
         self.reload_files(window, cx);
         let callback = &event.spec.process.callback;
         if let Some(plugin) = event.spec.plugin.as_ref().filter(|_| !callback.is_empty()) {
@@ -755,6 +787,15 @@ impl Workspace {
                 }),
             })
             .collect();
+        if let Some(file) = self.current_file(cx) {
+            items.push(PaletteItem {
+                title: CURRENT_FILE.into(),
+                source: file.command.into(),
+                action: Box::new(RunConfigurationNamed {
+                    name: CURRENT_FILE.into(),
+                }),
+            });
+        }
         items.push(PaletteItem {
             title: "Modifica configurazioni…".into(),
             source: "".into(),
@@ -811,14 +852,17 @@ impl Workspace {
         self.tree.as_ref()?;
         let colors = theme::colors(cx);
         let running = self.console.read(cx).is_running();
+        let current_file = self.runs_current_file()
+            && (self.selected_run.is_some() || self.current_file(cx).is_some());
         let name = match self.selected_configuration() {
+            _ if current_file => CURRENT_FILE.into(),
             Some(configuration) => configuration.name.clone(),
             None => "Configura esecuzione…".into(),
         };
         let button = |id: &'static str, source, tint| {
             icon_button(id, source, tint, 30., colors).debug_selector(|| id.into())
         };
-        let has_configurations = !self.configurations.is_empty();
+        let has_configurations = current_file || !self.configurations.is_empty();
         Some(
             div()
                 .flex()

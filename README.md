@@ -72,9 +72,25 @@ il cursore dal pannello all'editor.
 
 ## Esecuzione
 
-Il selettore nella barra in alto sceglie cosa eseguire. `cargo run`, `cargo test` e gli script di
-`package.json` sono riconosciuti da soli; le altre configurazioni (comando, cartella, variabili
-d'ambiente) si creano con la matita e finiscono in `.developme/run.json`, condivisibile con git.
+Il selettore nella barra in alto sceglie cosa eseguire. I comandi si riconoscono dai file del
+progetto, nella cartella aperta o nelle sue sottocartelle dirette:
+
+| Strumento | Riconosciuto da | Comandi proposti |
+|---|---|---|
+| Cargo | `Cargo.toml` | `run`, `test` |
+| Maven | `pom.xml` | avvio (Spring Boot, Quarkus, exec), `test`, `package`, `clean install` |
+| Gradle | `build.gradle`, `settings.gradle`, anche `.kts` | avvio, `test`, `build`, `clean` |
+| npm, pnpm, yarn, bun | `package.json` e il file di lock | gli script, `install` |
+| Angular | `angular.json` | `ng serve`, `ng build`, `ng test` |
+| TypeScript | `tsconfig.json` | controllo dei tipi |
+| pip, uv, Poetry, Pipenv, PDM, Hatch, conda | `requirements.txt`, `pyproject.toml`, file di lock... | `main.py`, Django, pytest, installazione |
+
+`mvnw` e `gradlew` hanno la precedenza sui programmi installati. Con pip le dipendenze vanno in
+`.venv`, creato se manca. "File corrente" esegue il file aperto: Python, JavaScript, TypeScript
+(serve Node 22.18 o successivo, oppure `tsx`) e Java con un `main`; non i file Java dei progetti Gradle.
+
+Le altre configurazioni (comando, cartella, variabili d'ambiente) si creano con la matita e
+finiscono in `.developme/run.json`, condivisibile con git.
 
 | Azione | Linux e Windows | macOS |
 |---|---|---|

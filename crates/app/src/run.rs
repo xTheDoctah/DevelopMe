@@ -53,31 +53,6 @@ pub fn save(project: &Path, configurations: Vec<RunConfiguration>) -> Result<(),
     write_file(&path, &format!("{json}\n")).map_err(|error| error.to_string())
 }
 
-/// Comandi tipici riconosciuti dai file del progetto.
-pub fn detect(project: &Path) -> Vec<RunConfiguration> {
-    let simple = |command: String| RunConfiguration {
-        name: command.clone(),
-        command,
-        ..RunConfiguration::default()
-    };
-    let mut found = Vec::new();
-    if project.join("Cargo.toml").is_file() {
-        found.extend(["cargo run", "cargo test"].map(|command| simple(command.into())));
-    }
-    let scripts = fs::read_to_string(project.join("package.json"))
-        .ok()
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
-        .and_then(|package| package.get("scripts")?.as_object().cloned());
-    for name in scripts.iter().flat_map(|scripts| scripts.keys()) {
-        // Il nome finisce in una riga di shell.
-        let safe = |ch: char| ch.is_ascii_alphanumeric() || "-_:.".contains(ch);
-        if name.chars().all(safe) && !name.starts_with('-') {
-            found.push(simple(format!("npm run {name}")));
-        }
-    }
-    found
-}
-
 impl RunConfiguration {
     pub fn console(&self, project: &Path) -> ConsoleSpec {
         let (program, arguments) = process::shell(&self.command);

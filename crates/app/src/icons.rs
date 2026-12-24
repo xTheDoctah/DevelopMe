@@ -99,10 +99,9 @@ pub fn file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {
     match extension.to_lowercase().as_str() {
         "rs" => (CODE, orange),
         "java" | "cs" => (CLASS, blue),
-        "kt" | "kts" | "scala" => (CLASS, purple),
-        "py" | "ts" | "tsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "go" | "swift" | "dart" => {
-            (CODE, blue)
-        }
+        "kt" | "kts" | "gradle" | "groovy" | "scala" => (CLASS, purple),
+        "py" | "ts" | "tsx" | "mts" | "cts" | "c" | "h" | "cc" | "cpp" | "hpp" | "go" | "swift"
+        | "dart" => (CODE, blue),
         "js" | "jsx" | "mjs" | "cjs" => (CODE, yellow),
         "html" | "htm" | "xml" | "vue" | "svelte" => (CODE, orange),
         "css" | "scss" | "less" | "php" => (CODE, purple),

@@ -122,7 +122,7 @@ const LANGUAGES: &[Language] = &[
     },
     Language {
         family: Family::Script,
-        extensions: &["js", "jsx", "mjs", "cjs", "ts", "tsx"],
+        extensions: &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"],
         keywords: "abstract any as async await boolean break case catch class const continue \
             debugger declare default delete do else enum export extends false finally for from \
             function get if implements import in instanceof interface keyof let namespace never \
@@ -170,7 +170,7 @@ const LANGUAGES: &[Language] = &[
     },
     Language {
         family: Family::Typed,
-        extensions: &["kt", "kts", "scala"],
+        extensions: &["kt", "kts", "gradle", "groovy", "scala"],
         keywords: "abstract actual as break by case catch class companion const constructor \
             continue crossinline data def do else enum expect extends external false final \
             finally for fun given if implicit import in infix init inline inner interface \
@@ -372,6 +372,7 @@ impl Language {
         let name = path.file_name()?.to_str()?.to_lowercase();
         let extension = match name.as_str() {
             "dockerfile" | "containerfile" => "dockerfile",
+            "pipfile" => "toml",
             ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" => "sh",
             _ => name.rsplit_once('.')?.1,
         };

@@ -581,16 +581,22 @@ fn running_again_restarts_and_stop_ends_the_program(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn project_files_suggest_what_to_run(_: &mut TestAppContext) {
+fn current_file_follows_the_active_tab(cx: &mut TestAppContext) {
     let project = temporary();
-    fs::write(project.path().join("Cargo.toml"), "").unwrap();
-    let package = r#"{"scripts": {"dev": "vite", "x; rm -rf .": "male"}}"#;
-    fs::write(project.path().join("package.json"), package).unwrap();
-    let names: Vec<_> = run::detect(project.path())
-        .into_iter()
-        .map(|found| found.name)
-        .collect();
-    assert_eq!(names, ["cargo run", "cargo test", "npm run dev"]);
+    fs::write(project.path().join("a.js"), "").unwrap();
+    fs::write(project.path().join("note.txt"), "").unwrap();
+    let config = temporary();
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    let current = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.current_file(cx).map(|found| found.command)
+        })
+    };
+    assert_eq!(current(cx), None);
+    click("tree-a.js", cx);
+    assert_eq!(current(cx).unwrap(), "node a.js");
+    click("tree-note.txt", cx);
+    assert_eq!(current(cx), None);
 }
 
 #[gpui::test]
