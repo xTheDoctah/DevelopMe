@@ -413,7 +413,7 @@ impl Workspace {
             return;
         };
         if let Some(file) = detect::file(&project, &action.path) {
-            self.run_in_console(file.console(&project), window, cx);
+            self.launch(&file, &project, window, cx);
         }
     }
 

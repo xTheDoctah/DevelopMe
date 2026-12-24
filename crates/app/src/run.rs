@@ -36,10 +36,12 @@ pub fn save(project: &Path, configurations: Vec<RunConfiguration>) -> Result<(),
 }
 
 impl RunConfiguration {
-    pub fn console(&self, project: &Path) -> ConsoleSpec {
-        let (program, arguments) = process::shell(&self.command);
+    /// `tools` sono le variabili che scelgono le versioni di Node e Java.
+    pub fn console(&self, project: &Path, tools: Vec<(String, String)>) -> ConsoleSpec {
+        let (program, arguments) = process::shell(&with_tools(&self.command, &tools));
         // Molti programmi, senza un terminale, trattengono l'output fino alla fine.
         let mut environment = vec![("PYTHONUNBUFFERED".to_owned(), "1".to_owned())];
+        environment.extend(tools);
         environment.extend(self.environment.clone());
         ConsoleSpec {
             title: self.name.clone(),
@@ -54,6 +56,18 @@ impl RunConfiguration {
             plugin: None,
         }
     }
+}
+
+/// Su macOS la shell di login riscrive `PATH`: le variabili vanno ripetute al suo interno.
+fn with_tools(command: &str, tools: &[(String, String)]) -> String {
+    if !cfg!(target_os = "macos") {
+        return command.to_owned();
+    }
+    let quote = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
+    let exports = tools
+        .iter()
+        .map(|(name, value)| format!("export {name}={}; ", quote(value)));
+    exports.collect::<String>() + command
 }
 
 /// Una variabile per riga, `NOME=valore`. Righe vuote e `#` si ignorano.

@@ -25,6 +25,8 @@ mod project;
 mod project_actions;
 mod run;
 mod run_settings;
+mod sdk;
+mod sdk_actions;
 mod settings;
 mod settings_view;
 #[cfg(test)]

@@ -14,11 +14,7 @@ fn all_plugins() -> PluginHost {
     crate::plugins(&mut Settings::empty())
 }
 
-use crate::{
-    commands::RunPluginCommand,
-    run::{self, RunConfiguration},
-    theme::Theme,
-};
+use crate::{commands::RunPluginCommand, run, theme::Theme};
 
 fn open<'a>(
     path: Option<&Path>,
@@ -558,10 +554,10 @@ fn running_again_restarts_and_stop_ends_the_program(cx: &mut TestAppContext) {
     // L'output arriva da thread veri.
     cx.executor().allow_parking();
     let (config, project) = (temporary(), temporary());
-    let configuration = RunConfiguration {
+    let configuration = run::RunConfiguration {
         name: "Attesa".into(),
         command: "echo avviato $$; exec sleep 60".into(),
-        ..RunConfiguration::default()
+        ..run::RunConfiguration::default()
     };
     run::save(project.path(), vec![configuration]).unwrap();
     let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
@@ -1178,4 +1174,59 @@ fn projects_are_created_and_recognized(cx: &mut TestAppContext) {
     assert!(new.join(".devme").is_file());
     assert!(new.join(".git").is_dir());
     assert!(text(&workspace, cx).contains("Ciao!"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn programs_run_with_the_version_of_the_project(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    cx.executor().allow_parking();
+    let folder = temporary();
+    let root = folder.path().join("progetto");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join(".nvmrc"), "18\n").unwrap();
+    fs::write(root.join("a.js"), "").unwrap();
+    let nvm = folder.path().join("nvm");
+    // Un nvm finto, che installa programmi capaci solo di dire la propria versione.
+    let install = "nvm() { d=$NVM_DIR/versions/node/v$2.1.0/bin; mkdir -p $d; \
+                   printf '#!/bin/sh\\necho versione $0' > $d/node; chmod +x $d/node; }\n";
+    fs::create_dir(&nvm).unwrap();
+    fs::write(nvm.join("nvm.sh"), install).unwrap();
+    fs::set_permissions(nvm.join("nvm.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+
+    let config = temporary();
+    let (workspace, cx) = open(Some(&root), all_plugins(), &config, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.sdks.nvm = nvm;
+        workspace.open_path(&root.join("a.js"), false, window, cx);
+        workspace.run_file(
+            &commands::RunFile {
+                path: root.join("a.js"),
+            },
+            window,
+            cx,
+        );
+    });
+    // Manca la 18: niente parte, e la prima proposta è scaricarla.
+    let message = workspace.read_with(cx, |workspace, _| workspace.message_text());
+    assert!(message.unwrap().contains(".nvmrc chiede Node 18"));
+    cx.simulate_keystrokes("enter");
+    let devme = || fs::read_to_string(root.join(".devme")).unwrap_or_default();
+    wait_until(cx, |_| devme().contains(r#""node": "18""#));
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_file(
+            &commands::RunFile {
+                path: root.join("a.js"),
+            },
+            window,
+            cx,
+        )
+    });
+    wait_until(cx, |cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            let output = workspace.console.read(cx).output(cx);
+            output.contains("versione") && output.contains("v18.1.0/bin/node")
+        })
+    });
 }

@@ -31,6 +31,11 @@ pub struct ProjectFile {
     /// Vuoto: si riconoscono ogni volta dai file.
     pub modules: Vec<Module>,
     pub configurations: Vec<RunConfiguration>,
+    /// Le versioni da usare, per esempio `24` o `21.0.2`. `system` è quella del sistema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub java: Option<String>,
     /// Ciò che questa versione non conosce resta nel file.
     #[serde(flatten)]
     pub other: Map<String, Value>,

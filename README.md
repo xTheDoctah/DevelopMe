@@ -138,6 +138,19 @@ progetto, nella cartella aperta o nelle sue sottocartelle dirette:
 | TypeScript | `tsconfig.json` | controllo dei tipi |
 | pip, uv, Poetry, Pipenv, PDM, Hatch, conda | `requirements.txt`, `pyproject.toml`, file di lock... | `main.py`, Django, pytest, installazione |
 
+### Versioni di Node e di Java
+
+Esegui, Versione di Node e Versione di Java elencano quelle installate e quelle da scaricare. La
+scelta finisce in `.devme` (`"node": "24.2.0"`, `"java": "21.0.2"`) e vale per i comandi avviati
+dall'editor. Senza una scelta valgono `.nvmrc` e `.node-version`, `.java-version` e `.sdkmanrc`,
+cercati dalla cartella del modulo fino alla radice; altrimenti ciò che c'è nel sistema. Se una
+versione richiesta manca, l'editor propone di scaricarla invece di usarne un'altra.
+
+Node si installa con [nvm](https://github.com/nvm-sh/nvm), che deve esserci già. I JDK sono Eclipse
+Temurin: l'editor ne controlla l'impronta SHA-256 e li mette in `~/.jdks`, come IntelliJ (su macOS in
+`~/Library/Java/JavaVirtualMachines`). Riconosce anche quelli di SDKMAN e del sistema. L'elenco dei
+download e i JDK si scaricano con `curl`.
+
 `mvnw` e `gradlew` hanno la precedenza sui programmi installati. Con pip le dipendenze vanno in
 `.venv`, creato se manca. "File corrente" esegue il file aperto: Python, JavaScript, TypeScript
 (serve Node 22.18 o successivo, oppure `tsx`) e Java con un `main`; non i file Java dei progetti Gradle.

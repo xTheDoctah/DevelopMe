@@ -39,6 +39,8 @@ use crate::{
     project::{self, ProjectFile},
     run::{self, RunConfiguration},
     run_settings::{RunSettings, RunSettingsEvent},
+    sdk::Sdks,
+    sdk_actions::{INSTALLED, Installing},
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
     text_prompt::{TextPrompt, TextPromptEvent},
@@ -89,6 +91,8 @@ pub struct Workspace {
     pub selected_run: Option<String>,
     /// Il nome scritto in `.devme`.
     project_name: Option<String>,
+    pub sdks: Sdks,
+    pub installing: Option<Installing>,
     pub plugins: PluginHost,
     pub history: LocalHistory,
     /// Testi fissi nella barra di stato, per plugin.
@@ -207,6 +211,8 @@ impl Workspace {
             configurations: Vec::new(),
             selected_run: session.selected_run,
             project_name: None,
+            sdks: Sdks::system(),
+            installing: None,
             plugins,
             history,
             plugin_status: BTreeMap::new(),
@@ -798,7 +804,7 @@ impl Workspace {
         self.save_quietly(window, cx);
         if self.runs_current_file() {
             if let (Some(file), Some(project)) = (self.current_file(cx), self.project(cx)) {
-                self.run_in_console(file.console(&project), window, cx);
+                self.launch(&file, &project, window, cx);
                 return;
             }
             if self.selected_run.as_deref() == Some(CURRENT_FILE) {
@@ -812,7 +818,7 @@ impl Workspace {
             return;
         };
         self.selected_run = Some(configuration.name.clone());
-        self.run_in_console(configuration.console(&project), window, cx);
+        self.launch(&configuration, &project, window, cx);
     }
 
     pub fn run_in_console(
@@ -838,6 +844,9 @@ impl Workspace {
         self.reload_configurations(cx);
         self.reload_files(window, cx);
         let callback = &event.spec.process.callback;
+        if event.spec.plugin.is_none() && callback == INSTALLED {
+            self.sdk_installed(event.success, window, cx);
+        }
         if let Some(plugin) = event.spec.plugin.as_ref().filter(|_| !callback.is_empty()) {
             let output = ProcessOutput {
                 success: event.success,
@@ -2003,6 +2012,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::local_history))
             .on_action(cx.listener(Self::recover_deleted))
             .on_action(cx.listener(Self::new_project))
+            .on_action(cx.listener(Self::choose_sdk))
+            .on_action(cx.listener(Self::use_sdk))
+            .on_action(cx.listener(Self::install_sdk))
             .on_action(cx.listener(Self::detect_project))
             .on_action(cx.listener(Self::run_file))
             .on_action(cx.listener(Self::file_command))

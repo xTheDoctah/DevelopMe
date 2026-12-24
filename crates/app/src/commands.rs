@@ -9,7 +9,7 @@ use gpui::{
     OperatingSystem, actions,
 };
 
-use crate::settings::Settings;
+use crate::{sdk::Kind, settings::Settings};
 
 actions!(
     editor,
@@ -137,6 +137,28 @@ pub struct FilePluginCommand {
     pub plugin: String,
     pub command: String,
     pub path: std::path::PathBuf,
+}
+
+/// Mostra le versioni di Node o di Java.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ChooseSdk {
+    pub kind: Kind,
+}
+
+/// Sceglie una versione per il progetto. `None` toglie la scelta.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct UseSdk {
+    pub kind: Kind,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct InstallSdk {
+    pub kind: Kind,
+    pub version: String,
 }
 
 /// Senza `path`, del file aperto.
@@ -531,6 +553,22 @@ fn builtin() -> Vec<Command> {
         None,
         Box::new(EditRunConfigurations),
     );
+    add(
+        "run.java",
+        "Versione di Java…",
+        "Esegui",
+        None,
+        None,
+        Box::new(ChooseSdk { kind: Kind::Java }),
+    );
+    add(
+        "run.node",
+        "Versione di Node…",
+        "Esegui",
+        None,
+        None,
+        Box::new(ChooseSdk { kind: Kind::Node }),
+    );
     commands
 }
 
@@ -728,7 +766,15 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
         ),
         (
             "Esegui",
-            &["run.run", "run.choose", "run.stop", "-", "run.edit"],
+            &[
+                "run.run",
+                "run.choose",
+                "run.stop",
+                "-",
+                "run.edit",
+                "run.java",
+                "run.node",
+            ],
         ),
         (
             "Vista",
