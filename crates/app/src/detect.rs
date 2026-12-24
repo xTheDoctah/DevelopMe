@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::run::RunConfiguration;
+use crate::{project::Module, run::RunConfiguration};
 
 /// Cartelle che contengono risultati o dipendenze, non progetti.
 const SKIPPED: [&str; 7] = [
@@ -32,35 +32,131 @@ const PYTHON_FILES: [&str; 8] = [
 const GRADLE_BUILD: [&str; 2] = ["build.gradle", "build.gradle.kts"];
 const GRADLE_SETTINGS: [&str; 2] = ["settings.gradle", "settings.gradle.kts"];
 
-type Detector = fn(&Path) -> Vec<String>;
+struct Tool {
+    /// Usato in `.devme`: non va cambiato.
+    kind: &'static str,
+    title: &'static str,
+    /// I comandi da proporre. Nessuno se la cartella non usa lo strumento.
+    commands: fn(&Path) -> Vec<String>,
+    is_workspace: fn(&Path) -> bool,
+}
 
-/// I comandi tipici del progetto. Uno strumento si cerca nella radice e, se lì non
-/// c'è, nelle sue sottocartelle dirette: i moduli di Maven non vanno ripetuti.
-pub fn project(root: &Path) -> Vec<RunConfiguration> {
-    const DETECTORS: [Detector; 5] = [cargo, maven, gradle, node, python];
+const TOOLS: [Tool; 5] = [
+    Tool {
+        kind: "cargo",
+        title: "Cargo",
+        commands: cargo,
+        is_workspace: |folder| {
+            let manifest = read(folder.join("Cargo.toml"));
+            manifest
+                .lines()
+                .any(|line| line.trim_start().starts_with("[workspace"))
+        },
+    },
+    Tool {
+        kind: "maven",
+        title: "Maven",
+        commands: maven,
+        is_workspace: |folder| read(folder.join("pom.xml")).contains("<modules>"),
+    },
+    Tool {
+        kind: "gradle",
+        title: "Gradle",
+        commands: gradle,
+        is_workspace: |folder| {
+            let settings = GRADLE_SETTINGS.map(|name| read(folder.join(name)));
+            let mut lines = settings.iter().flat_map(|text| text.lines());
+            lines.any(|line| {
+                let rest = line.trim_start().strip_prefix("include");
+                rest.is_some_and(|rest| rest.starts_with([' ', '(']))
+            })
+        },
+    },
+    Tool {
+        kind: "node",
+        title: "Node",
+        commands: node,
+        is_workspace: |folder| {
+            folder.join("pnpm-workspace.yaml").is_file()
+                || !read_json(&folder.join("package.json"))["workspaces"].is_null()
+        },
+    },
+    Tool {
+        kind: "python",
+        title: "Python",
+        commands: python,
+        is_workspace: |folder| read(folder.join("pyproject.toml")).contains("[tool.uv.workspace]"),
+    },
+];
+
+/// Gli strumenti del progetto. Ognuno si cerca nella radice e, se lì non c'è, nelle
+/// sue sottocartelle dirette: i moduli di Maven non vanno ripetuti.
+pub fn modules(root: &Path) -> Vec<Module> {
     let folders = subfolders(root);
     let mut found = Vec::new();
-    for detect in DETECTORS {
-        let commands = detect(root);
-        if !commands.is_empty() {
-            found.extend(commands.into_iter().map(|command| RunConfiguration {
-                name: command.clone(),
-                command,
-                ..RunConfiguration::default()
-            }));
-            continue;
-        }
-        for folder in &folders {
-            let commands = detect(&root.join(folder)).into_iter();
-            found.extend(commands.map(|command| RunConfiguration {
-                name: format!("{command} ({folder})"),
-                command,
-                directory: folder.clone(),
-                ..RunConfiguration::default()
-            }));
+    for tool in &TOOLS {
+        let module = |directory: &str| {
+            let folder = root.join(directory);
+            (!(tool.commands)(&folder).is_empty()).then(|| Module {
+                kind: tool.kind.into(),
+                directory: directory.into(),
+                workspace: (tool.is_workspace)(&folder),
+            })
+        };
+        match module("") {
+            Some(module) => found.push(module),
+            None => found.extend(folders.iter().filter_map(|folder| module(folder))),
         }
     }
     found
+}
+
+/// I comandi tipici degli strumenti indicati.
+pub fn commands(root: &Path, modules: &[Module]) -> Vec<RunConfiguration> {
+    let mut found = Vec::new();
+    for module in modules {
+        let Some(tool) = TOOLS.iter().find(|tool| tool.kind == module.kind) else {
+            continue;
+        };
+        let commands = (tool.commands)(&root.join(&module.directory)).into_iter();
+        found.extend(commands.map(|command| RunConfiguration {
+            name: match module.directory.as_str() {
+                "" => command.clone(),
+                directory => format!("{command} ({directory})"),
+            },
+            command,
+            directory: module.directory.clone(),
+            ..RunConfiguration::default()
+        }));
+    }
+    found
+}
+
+/// Un tipo di `.devme` che non esiste.
+pub fn unknown_kind(modules: &[Module]) -> Option<&str> {
+    let known = |module: &&Module| !TOOLS.iter().any(|tool| tool.kind == module.kind);
+    modules
+        .iter()
+        .find(known)
+        .map(|module| module.kind.as_str())
+}
+
+/// Per esempio "Maven (workspace), Node in frontend".
+pub fn describe(modules: &[Module]) -> String {
+    let describe = |module: &Module| {
+        let tool = TOOLS.iter().find(|tool| tool.kind == module.kind);
+        let mut text = tool
+            .map_or(module.kind.as_str(), |tool| tool.title)
+            .to_owned();
+        if module.workspace {
+            text += " (workspace)";
+        }
+        if !module.directory.is_empty() {
+            text += &format!(" in {}", module.directory);
+        }
+        text
+    };
+    modules.iter().map(describe).collect::<Vec<_>>().join(", ")
 }
 
 /// Come eseguire un singolo file. `None` se da solo non si può.
@@ -505,6 +601,30 @@ fn python(folder: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project(root: &Path) -> Vec<RunConfiguration> {
+        commands(root, &modules(root))
+    }
+
+    #[test]
+    fn workspaces_and_folders_are_described() {
+        let folder = folder(&[
+            ("pom.xml", "<modules><module>a</module></modules>"),
+            ("a/pom.xml", ""),
+            ("settings.gradle", "include 'app'"),
+            ("web/package.json", r#"{"workspaces": ["x"]}"#),
+        ]);
+        let mut found = modules(folder.path());
+        assert_eq!(
+            describe(&found),
+            "Maven (workspace), Gradle (workspace), Node (workspace) in web"
+        );
+        assert_eq!(unknown_kind(&found), None);
+        found[0].kind = "ant".into();
+        assert_eq!(unknown_kind(&found), Some("ant"));
+        let commands = commands(folder.path(), &found[2..]);
+        assert_eq!(commands[0].name, "npm install (web)");
+    }
 
     fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
         let folder = tempfile::tempdir().unwrap();

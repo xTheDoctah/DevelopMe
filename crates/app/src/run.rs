@@ -1,16 +1,15 @@
-//! Configurazioni di esecuzione del progetto, salvate in `.developme/run.json`.
+//! Configurazioni di esecuzione del progetto, salvate in `.devme`.
 
-use std::{
-    collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path};
 
-use developme_core::write_file;
 use developme_plugin_api::Process;
 use serde::{Deserialize, Serialize};
 
-use crate::{console::ConsoleSpec, process};
+use crate::{
+    console::ConsoleSpec,
+    process,
+    project::{self, ProjectFile},
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,34 +22,17 @@ pub struct RunConfiguration {
     pub environment: BTreeMap<String, String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct RunFile {
-    #[serde(default)]
-    configurations: Vec<RunConfiguration>,
-}
-
-pub fn path(project: &Path) -> PathBuf {
-    project.join(".developme").join("run.json")
-}
-
 pub fn load(project: &Path) -> Result<Vec<RunConfiguration>, String> {
-    match fs::read_to_string(path(project)) {
-        Ok(json) => serde_json::from_str::<RunFile>(&json)
-            .map(|file| file.configurations)
-            .map_err(|error| format!(".developme/run.json: {error}")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!(".developme/run.json: {error}")),
-    }
+    ProjectFile::load(project).map(|file| file.configurations)
 }
 
 pub fn save(project: &Path, configurations: Vec<RunConfiguration>) -> Result<(), String> {
-    let path = path(project);
-    let json = serde_json::to_string_pretty(&RunFile { configurations })
-        .map_err(|error| error.to_string())?;
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let mut file = ProjectFile::load(project)?;
+    if !project::exists(project) {
+        file.detect(project);
     }
-    write_file(&path, &format!("{json}\n")).map_err(|error| error.to_string())
+    file.configurations = configurations;
+    file.save(project)
 }
 
 impl RunConfiguration {

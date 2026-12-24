@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use host::{PluginHost, RegisterError};
 
 /// Aumenta a ogni modifica incompatibile di questo crate.
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -139,6 +139,8 @@ pub enum Action {
         text: String,
     },
     ShowMessage(String),
+    /// Come un errore restituito dal plugin, ma insieme ad altre azioni.
+    ShowError(String),
     /// Testo fisso del plugin nella barra di stato. `None` lo toglie.
     SetStatus(Option<String>),
     /// Sostituisce i contrassegni del plugin nell'albero dei file.
@@ -149,6 +151,24 @@ pub enum Action {
         text: String,
     },
     OpenFile(PathBuf),
+    /// Affianca una versione precedente al file com'è ora. Da lì l'utente può riportare
+    /// indietro le singole modifiche.
+    CompareFile {
+        path: PathBuf,
+        old_title: String,
+        old: String,
+    },
+    /// Fa risolvere un conflitto. Salvato il risultato nel file, chiama `on_response`
+    /// con [`Response::Text`] vuoto.
+    MergeFile {
+        path: PathBuf,
+        base: String,
+        ours: String,
+        ours_title: String,
+        theirs: String,
+        theirs_title: String,
+        callback: String,
+    },
     SetPanel {
         panel: String,
         content: PanelContent,

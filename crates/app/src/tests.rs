@@ -1008,10 +1008,13 @@ fn rollback_from_the_tree_can_be_undone_with_local_history(cx: &mut TestAppConte
     // La versione persa si ripristina dalla cronologia locale.
     right_click("tree-a.txt", cx);
     click("item-local-history", cx);
-    cx.simulate_keystrokes("enter");
-    cx.simulate_keystrokes("down enter");
+    click("compare-restore", cx);
     cx.run_until_parked();
     assert_eq!(read(), "lavoro\n");
+    // È una modifica come le altre: si può annullare.
+    cx.simulate_keystrokes("escape");
+    press("edit.undo", cx);
+    assert_eq!(text(&workspace, cx), "uno\n");
 }
 
 #[gpui::test]
@@ -1030,12 +1033,149 @@ fn deleted_files_come_back_from_local_history(cx: &mut TestAppContext) {
 
     right_click("tree", cx);
     click("item-recover-deleted", cx);
-    // Il file, la versione, poi "Ripristina".
     cx.simulate_keystrokes("enter");
-    cx.simulate_keystrokes("enter");
-    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    click("compare-restore", cx);
     cx.run_until_parked();
     let read = fs::read_to_string(root.join("src/a.txt")).unwrap();
     assert_eq!(read, "importante");
     assert_eq!(text(&workspace, cx), "importante");
+}
+
+fn repository(root: &Path) {
+    git(root, &["init", "--quiet", "--initial-branch=main"]);
+    for (key, value) in [
+        ("user.name", "Prova"),
+        ("user.email", "prova@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+        ("core.hooksPath", "nessuno"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+}
+
+fn commit(root: &Path, text: &str) {
+    fs::write(root.join("a.txt"), text).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "--message=x"]);
+}
+
+#[gpui::test]
+fn comparing_with_the_last_commit_reverts_single_changes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = temporary();
+    let root = project.path();
+    repository(root);
+    commit(root, "a\nb\nc\nd\ne\n");
+    fs::write(root.join("a.txt"), "A\nb\nc\nd\nE\n").unwrap();
+
+    let config = temporary();
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    wait_until(cx, |cx| {
+        workspace.read_with(cx, |workspace, _| {
+            let status = workspace.status_of("git");
+            status.is_some_and(|status| status.contains("1 file"))
+        })
+    });
+    right_click("tree-a.txt", cx);
+    click("item-git.diff", cx);
+    wait_until(cx, |cx| cx.debug_bounds("revert-1").is_some());
+    click("revert-0", cx);
+    cx.run_until_parked();
+    let read = || fs::read_to_string(root.join("a.txt")).unwrap();
+    assert_eq!(read(), "a\nb\nc\nd\nE\n");
+    // La vista resta aperta sulla differenza rimasta.
+    click("revert-0", cx);
+    cx.run_until_parked();
+    assert_eq!(read(), "a\nb\nc\nd\ne\n");
+}
+
+#[gpui::test]
+fn merge_conflicts_are_solved_in_three_columns(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = temporary();
+    let root = project.path();
+    repository(root);
+    commit(root, "a\nb\nc\nd\ne\n");
+    git(root, &["switch", "--quiet", "--create", "altro"]);
+    commit(root, "a\nloro\nc\nd\nin fondo\n");
+    git(root, &["switch", "--quiet", "main"]);
+    commit(root, "a\nnoi\nc\nd\ne\n");
+    let merge = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["merge", "altro"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "deve esserci un conflitto");
+
+    let config = temporary();
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    wait_until(cx, |cx| {
+        workspace.read_with(cx, |workspace, _| workspace.status_of("git").is_some())
+    });
+    right_click("tree-a.txt", cx);
+    click("item-git.diff", cx);
+    wait_until(cx, |cx| cx.debug_bounds("merge-apply").is_some());
+    // Con un conflitto aperto non si salva nulla.
+    click("merge-apply", cx);
+    cx.run_until_parked();
+    assert!(git(root, &["status", "--porcelain"]).starts_with("UU"));
+    // Una scorciatoia che apre altro non butta via la fusione.
+    press("view.palette", cx);
+    cx.simulate_keystrokes("escape");
+
+    click("accept-theirs-1", cx);
+    cx.run_until_parked();
+    click("accept-ours-1", cx);
+    cx.run_until_parked();
+    click("merge-apply", cx);
+    wait_until(cx, |_| {
+        git(root, &["status", "--porcelain"]).starts_with("M ")
+    });
+    let read = fs::read_to_string(root.join("a.txt")).unwrap();
+    assert_eq!(read, "a\nloro\nnoi\nc\nd\nin fondo\n");
+    assert!(cx.debug_bounds("merge-apply").is_none());
+}
+
+#[gpui::test]
+fn projects_are_created_and_recognized(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let folder = temporary();
+    let old = folder.path().join("vecchio");
+    fs::create_dir_all(old.join("web")).unwrap();
+    fs::write(old.join("pom.xml"), "<modules/><modules></modules>").unwrap();
+    fs::write(old.join("web/package.json"), "{}").unwrap();
+    let config = temporary();
+    let (workspace, cx) = open(Some(&old), all_plugins(), &config, cx);
+    assert!(
+        !old.join(".devme").exists(),
+        "avviare l'editor non scrive nulla"
+    );
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_project(&old, window, cx)
+    });
+    let file = fs::read_to_string(old.join(".devme")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(file["name"], "vecchio");
+    assert_eq!(file["modules"][0]["type"], "maven");
+    assert_eq!(file["modules"][0]["workspace"], true);
+    assert_eq!(file["modules"][1]["directory"], "web");
+
+    // Il nuovo va di fianco a quello aperto.
+    click("project", cx);
+    click("item-file.new-project", cx);
+    cx.simulate_input("nuovo");
+    click("template-javascript", cx);
+    click("project-create", cx);
+    let new = folder.path().join("nuovo");
+    wait_until(cx, |cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.project(cx).as_ref() == Some(&new)
+        })
+    });
+    assert!(new.join(".devme").is_file());
+    assert!(new.join(".git").is_dir());
+    assert!(text(&workspace, cx).contains("Ciao!"));
 }

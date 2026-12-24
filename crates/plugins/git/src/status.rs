@@ -125,6 +125,13 @@ impl Status {
         }
     }
 
+    pub fn conflicts(&self) -> impl Iterator<Item = &str> {
+        let conflicts = self.files.iter();
+        conflicts
+            .filter(|file| file.kind == ChangeKind::Conflict)
+            .map(|file| file.path.as_str())
+    }
+
     pub fn summary(&self) -> String {
         let mut text = format!("git: {}", self.branch.as_deref().unwrap_or("nessun ramo"));
         if self.ahead > 0 {

@@ -670,6 +670,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
 dependencies = [
  "memchr",
+ "regex-automata",
  "serde_core",
 ]
 
@@ -1237,6 +1238,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "ignore",
+ "jiff",
  "libc",
  "serde",
  "serde_json",
@@ -4999,6 +5001,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
 dependencies = [
  "bstr",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -20,6 +20,7 @@ use gpui::{
 
 use crate::{
     commands::{self, *},
+    compare::CompareView,
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
     context_menu::ContextMenu,
     detect,
@@ -30,9 +31,12 @@ use crate::{
     icons::{self, icon},
     local_history::LocalHistory,
     menu_bar,
+    merge_view::MergeView,
+    new_project::NewProject as NewProjectView,
     palette::{Palette, PaletteEvent, PaletteItem},
     panel_view::{PanelView, PanelViewEvent},
     process,
+    project::{self, ProjectFile},
     run::{self, RunConfiguration},
     run_settings::{RunSettings, RunSettingsEvent},
     settings::{Session, Settings},
@@ -74,11 +78,17 @@ pub struct Workspace {
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
     pub prompt: Option<(Entity<TextPrompt>, Subscription)>,
     pub run_settings: Option<(Entity<RunSettings>, Subscription)>,
+    pub new_project: Option<(Entity<NewProjectView>, Subscription)>,
+    pub compare: Option<(Entity<CompareView>, Subscription)>,
+    /// Si chiude solo da sé, per non perdere le scelte già fatte.
+    pub merge: Option<(Entity<MergeView>, Subscription)>,
     pub console: Entity<ConsoleView>,
     _console_finished: Subscription,
     /// Le configurazioni salvate, poi quelle riconosciute dal progetto.
     configurations: Vec<RunConfiguration>,
-    selected_run: Option<String>,
+    pub selected_run: Option<String>,
+    /// Il nome scritto in `.devme`.
+    project_name: Option<String>,
     pub plugins: PluginHost,
     pub history: LocalHistory,
     /// Testi fissi nella barra di stato, per plugin.
@@ -189,10 +199,14 @@ impl Workspace {
             settings: None,
             prompt: None,
             run_settings: None,
+            new_project: None,
+            compare: None,
+            merge: None,
             console,
             _console_finished: console_finished,
             configurations: Vec::new(),
             selected_run: session.selected_run,
+            project_name: None,
             plugins,
             history,
             plugin_status: BTreeMap::new(),
@@ -514,7 +528,7 @@ impl Workspace {
         result.is_ok()
     }
 
-    fn store(
+    pub fn store(
         &mut self,
         editor: &Entity<Editor>,
         path: &Path,
@@ -719,24 +733,39 @@ impl Workspace {
         Some(tree.read(cx).root().to_owned())
     }
 
-    fn reload_configurations(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_configurations(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.project(cx) else {
             self.configurations.clear();
+            self.project_name = None;
             return;
         };
-        let mut configurations = match run::load(&project) {
-            Ok(configurations) => configurations,
-            Err(error) => {
-                self.show(error, true, cx);
-                Vec::new()
-            }
-        };
-        let detected = detect::project(&project).into_iter().filter(|detected| {
-            !(configurations.iter()).any(|saved| {
-                saved.name == detected.name
-                    || (saved.command == detected.command && saved.directory == detected.directory)
-            })
+        let file = ProjectFile::load(&project).unwrap_or_else(|error| {
+            self.show(error, true, cx);
+            ProjectFile::default()
         });
+        if let Some(kind) = detect::unknown_kind(&file.modules) {
+            let kind = kind.to_owned();
+            self.show(
+                format!("{}: tipo sconosciuto «{kind}»", project::FILE),
+                true,
+                cx,
+            );
+        }
+        let modules = match file.modules.is_empty() {
+            true => detect::modules(&project),
+            false => file.modules,
+        };
+        self.project_name = Some(file.name).filter(|name| !name.is_empty());
+        let mut configurations = file.configurations;
+        let detected = detect::commands(&project, &modules)
+            .into_iter()
+            .filter(|detected| {
+                !(configurations.iter()).any(|saved| {
+                    saved.name == detected.name
+                        || (saved.command == detected.command
+                            && saved.directory == detected.directory)
+                })
+            });
         let detected: Vec<_> = detected.collect();
         configurations.extend(detected);
         self.configurations = configurations;
@@ -859,7 +888,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(project) = self.project(cx) else {
-            self.show("Apri prima una cartella", true, cx);
+            self.show("Apri prima un progetto", true, cx);
             return;
         };
         let configurations = match run::load(&project) {
@@ -969,10 +998,19 @@ impl Workspace {
         )
     }
 
-    /// Nome del progetto aperto. Un clic ne apre un altro.
-    fn project_button(&self, cx: &App) -> impl IntoElement + use<> {
+    fn project_name(&self, cx: &App) -> Option<String> {
+        let root = self.project(cx)?;
+        Some(
+            self.project_name
+                .clone()
+                .unwrap_or_else(|| folder_name(&root)),
+        )
+    }
+
+    /// Nome del progetto aperto. Un clic mostra il menu dei progetti.
+    fn project_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = theme::colors(cx);
-        let name = self.project(cx).map(|root| folder_name(&root));
+        let name = self.project_name(cx);
         let badge = name.as_ref().map(|name| {
             div()
                 .flex()
@@ -998,14 +1036,16 @@ impl Workspace {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(move |button| button.bg(colors.pressed()))
-            .tooltip(hint("Apri un'altra cartella".into()))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))
+            .debug_selector(|| "project".into())
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                this.project_menu(event.position(), cx)
+            }))
             .children(badge)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(name.unwrap_or_else(|| "Apri cartella…".into())),
+                    .child(name.unwrap_or_else(|| "Nessun progetto".into())),
             )
             .child(icon(icons::CHEVRON_DOWN, 12., colors.muted))
     }
@@ -1018,7 +1058,7 @@ impl Workspace {
 
     // --- Progetto e sessione ---
 
-    fn show_folder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_folder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         let tree = match FileTree::new(path.clone()) {
             Ok(tree) => cx.new(|_| tree),
@@ -1051,7 +1091,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn refresh_tree(&self, cx: &mut Context<Self>) {
+    pub fn refresh_tree(&self, cx: &mut Context<Self>) {
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.refresh(cx));
         }
@@ -1226,6 +1266,7 @@ impl Workspace {
             match action {
                 PluginAction::Edit { range, text } => edits.push(TextEdit { range, text }),
                 PluginAction::ShowMessage(text) => self.show(text, false, cx),
+                PluginAction::ShowError(text) => self.show(text, true, cx),
                 PluginAction::SetStatus(Some(text)) => {
                     self.plugin_status.insert(plugin.to_owned(), text);
                     cx.notify();
@@ -1239,6 +1280,26 @@ impl Workspace {
                     self.update_marks(cx);
                 }
                 PluginAction::OpenText { title, text } => self.open_text(&title, &text, window, cx),
+                PluginAction::CompareFile {
+                    path,
+                    old_title,
+                    old,
+                } => self.compare_file(&path, &old_title, old, window, cx),
+                PluginAction::MergeFile {
+                    path,
+                    base,
+                    ours,
+                    ours_title,
+                    theirs,
+                    theirs_title,
+                    callback,
+                } => {
+                    let view = cx.new(|cx| {
+                        let versions = [base.as_str(), &ours, &theirs];
+                        MergeView::new(path.clone(), versions, [ours_title, theirs_title], cx)
+                    });
+                    self.merge_file(plugin, callback, view, path, window, cx)
+                }
                 PluginAction::OpenFile(path) => self.open_path(&path, false, window, cx),
                 PluginAction::SetPanel { panel, content } => {
                     if let Some(view) = self.panel(plugin, &panel) {
@@ -1374,7 +1435,7 @@ impl Workspace {
         .detach();
     }
 
-    fn respond(
+    pub fn respond(
         &mut self,
         plugin: &str,
         callback: &str,
@@ -1474,9 +1535,15 @@ impl Workspace {
         self.settings = None;
         self.prompt = None;
         self.run_settings = None;
+        self.new_project = None;
+        self.compare = None;
         self.open_menu = None;
         self.context_menu = None;
-        window.focus(&self.editor().focus_handle(cx), cx);
+        let focus = match &self.merge {
+            Some((merge, _)) => merge.focus_handle(cx),
+            None => self.editor().focus_handle(cx),
+        };
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -1743,8 +1810,8 @@ impl Workspace {
         let colors = theme::colors(cx);
         let workspace = cx.weak_entity();
         // Come in IntelliJ, una sfumatura ricorda in quale progetto ci si trova.
-        let tint = match self.project(cx) {
-            Some(root) => mix(colors.panel, project_color(&folder_name(&root)), 0.22),
+        let tint = match self.project_name(cx) {
+            Some(name) => mix(colors.panel, project_color(&name), 0.22),
             None => colors.panel,
         };
         let action = |id: &'static str, source, name: &str| {
@@ -1895,9 +1962,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
                 this.ask_path(true, window, cx, |this, path, window, cx| {
-                    this.show_folder(path, window, cx);
-                    this.open_tool(PROJECT, window, cx);
-                    this.document_changed(window, cx);
+                    this.open_project(path, window, cx)
                 })
             }))
             .on_action(cx.listener(|this, _: &CloseFolder, window, cx| {
@@ -1937,7 +2002,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::file_plugin_command))
             .on_action(cx.listener(Self::local_history))
             .on_action(cx.listener(Self::recover_deleted))
-            .on_action(cx.listener(Self::history_command))
+            .on_action(cx.listener(Self::new_project))
+            .on_action(cx.listener(Self::detect_project))
             .on_action(cx.listener(Self::run_file))
             .on_action(cx.listener(Self::file_command))
             .on_action(cx.listener(Self::tab_command))
@@ -2010,6 +2076,9 @@ impl Render for Workspace {
                 root.child(self.status_bar(cx))
             })
             .children(self.menu_dropdown(cx))
+            .children(self.compare.as_ref().map(|(view, _)| view.clone()))
+            .children(self.merge.as_ref().map(|(view, _)| view.clone()))
+            .children(self.new_project.as_ref().map(|(view, _)| view.clone()))
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.run_settings.as_ref().map(|(view, _)| view.clone()))
             .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))

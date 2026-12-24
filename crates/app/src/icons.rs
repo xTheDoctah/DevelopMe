@@ -41,6 +41,10 @@ pub const CLOSE: &str = icon!("M4 4l8 8", "M12 4l-8 8");
 pub const MINIMIZE: &str = icon!("M3.5 8h9");
 pub const MAXIMIZE: &str = icon!("M3.8 3.8h8.4v8.4H3.8z");
 pub const CHECK: &str = icon!("M3.5 8.3l3 3 6-6.4");
+pub const ACCEPT_RIGHT: &str = icon!("M3.5 3.8L7.7 8l-4.2 4.2", "M8.3 3.8L12.5 8l-4.2 4.2");
+pub const ACCEPT_LEFT: &str = icon!("M12.5 3.8L8.3 8l4.2 4.2", "M7.7 3.8L3.5 8l4.2 4.2");
+pub const UP: &str = icon!("M8 13V3", "M4 7l4-4 4 4");
+pub const DOWN: &str = icon!("M8 3v10", "M4 9l4 4 4-4");
 pub const SEARCH: &str = icon!(
     "M11.4 6.9a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0z",
     "M10.2 10.2l3.6 3.6"
@@ -91,6 +95,9 @@ pub fn file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if name.starts_with(".git") || name == ".dockerignore" {
         return (IGNORED, colors.muted);
+    }
+    if name == ".devme" {
+        return (SETTINGS, blue);
     }
     if name == "Dockerfile" {
         return (CODE, blue);

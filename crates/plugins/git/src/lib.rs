@@ -28,6 +28,8 @@ pub struct Git {
     repository: Option<Repository>,
     pending: Option<PendingCommit>,
     rollback: Rollback,
+    /// Il prossimo stato dirà se il pull ha lasciato dei conflitti.
+    pull_failed: bool,
 }
 
 /// I file da riportare all'ultimo commit, in attesa di conferma.
@@ -93,6 +95,7 @@ impl Plugin for Git {
                     "Annulla modifiche (rollback)…",
                     Some("secondary-alt-z"),
                 ),
+                command("resolve", "Risolvi conflitti…", None),
                 command("switch", "Cambia ramo…", None),
                 command("new-branch", "Nuovo ramo…", None),
             ],
@@ -127,7 +130,7 @@ impl Plugin for Git {
             .ok_or("questa cartella non è in un repository git")?;
         let status = &repository.status;
         // Lavorerebbero sul contenuto vecchio, o cambierebbero i file sotto l'editor.
-        if matches!(command, "pull" | "switch" | "rollback") {
+        if matches!(command, "pull" | "switch" | "rollback" | "resolve") {
             check_saved(document)?;
         }
         match command {
@@ -184,6 +187,18 @@ impl Plugin for Git {
                 let chosen = status.files.iter().map(|file| file.path.clone());
                 let chosen: Vec<_> = chosen.filter(|file| inside(file)).collect();
                 self.ask_rollback(&chosen)
+            }
+            "resolve" => {
+                let conflicts: Vec<_> = status.conflicts().collect();
+                match conflicts.as_slice() {
+                    [] => Err("non ci sono conflitti".into()),
+                    [path] => Ok(vec![self.read_versions(path)]),
+                    paths => Ok(vec![Action::Choose {
+                        title: "Quale conflitto vuoi risolvere?".into(),
+                        choices: paths.iter().map(|path| choice(path, path, "")).collect(),
+                        callback: "resolve".into(),
+                    }]),
+                }
             }
             "switch" => Ok(vec![self.git(
                 &[
@@ -333,17 +348,90 @@ impl Git {
             .as_ref()
             .ok_or("nessun repository git")?
             .status;
-        let untracked = status
-            .files
-            .iter()
-            .any(|file| file.path == path && file.kind == ChangeKind::Untracked);
-        if untracked {
-            return Err(format!(
-                "{path} non è tracciato: non c'è nulla con cui confrontarlo"
-            ));
+        let file = status.files.iter().find(|file| file.path == path);
+        match file.map(|file| file.kind) {
+            Some(ChangeKind::Untracked) => {
+                return Err(format!(
+                    "{path} non è tracciato: non c'è nulla con cui confrontarlo"
+                ));
+            }
+            Some(ChangeKind::Conflict) => return Ok(vec![self.read_versions(path)]),
+            _ => {}
         }
-        let arguments = ["diff", "--no-color", "--no-ext-diff", "HEAD", "--", path];
-        Ok(vec![self.git_at_root(&arguments, &format!("diff:{path}"))])
+        // Un file rinominato si confronta con quello che era.
+        let old = file
+            .and_then(|file| file.original.as_deref())
+            .unwrap_or(path);
+        Ok(vec![self.read_objects(
+            &format!("HEAD:{old}\n"),
+            &format!("head:{path}"),
+        )])
+    }
+
+    /// Il contenuto di più oggetti con un solo processo, uno per riga di `names`.
+    fn read_objects(&self, names: &str, callback: &str) -> Action {
+        let root = self
+            .repository
+            .as_ref()
+            .map(|repository| repository.root.clone());
+        self.process(
+            root.unwrap_or_default(),
+            &["cat-file", "--batch"],
+            names,
+            callback,
+        )
+    }
+
+    /// Le tre versioni di un file in conflitto: base, nostra e loro.
+    fn read_versions(&self, path: &str) -> Action {
+        self.read_objects(
+            &format!(":1:{path}\n:2:{path}\n:3:{path}\n"),
+            &format!("versions:{path}"),
+        )
+    }
+
+    fn resolve(&self, path: &str, output: &str) -> Actions {
+        let repository = self.repository.as_ref().ok_or("nessun repository git")?;
+        let versions = objects(output).map_err(|error| format!("{path}: {error}"))?;
+        let [base, ours, theirs] =
+            <[_; 3]>::try_from(versions).map_err(|_| "risposta di git non valida")?;
+        let (ours, theirs) = match (ours, theirs) {
+            (Some(ours), Some(theirs)) => (ours, theirs),
+            (None, None) => {
+                return Ok(vec![Action::Choose {
+                    title: format!("{path} è stato tolto da entrambe le parti"),
+                    choices: vec![choice("remove", "Conferma l'eliminazione", "")],
+                    callback: format!("settle:{path}"),
+                }]);
+            }
+            (ours, _) => {
+                let (keep, remove) = match ours {
+                    Some(_) => ("versione corrente", "in arrivo è stato eliminato"),
+                    None => ("versione in arrivo", "da questa parte è stato eliminato"),
+                };
+                return Ok(vec![Action::Choose {
+                    title: format!("{path} c'è solo da una parte"),
+                    choices: vec![
+                        choice("keep", "Tieni il file", keep),
+                        choice("remove", "Elimina il file", remove),
+                    ],
+                    callback: format!("settle:{path}"),
+                }]);
+            }
+        };
+        Ok(vec![Action::MergeFile {
+            path: repository.root.join(path),
+            base: base.unwrap_or_default(),
+            ours,
+            // Durante un rebase non c'è un ramo, e "la tua" sarebbe quella in arrivo.
+            ours_title: match &repository.status.branch {
+                Some(branch) => format!("La tua versione ({branch})"),
+                None => "Versione corrente (HEAD)".into(),
+            },
+            theirs,
+            theirs_title: "Versione in arrivo".into(),
+            callback: format!("merged:{path}"),
+        }])
     }
 
     /// Un file nuovo si apre, perché non ha una versione precedente da confrontare.
@@ -503,7 +591,27 @@ impl Git {
     }
 
     fn answered(&mut self, callback: &str, text: &str) -> Actions {
-        match callback {
+        let (name, path) = callback.split_once(':').unwrap_or((callback, ""));
+        match name {
+            "resolve" => Ok(vec![self.read_versions(text)]),
+            "merged" => Ok(vec![self.git_at_root(&["add", "--", path], "resolved")]),
+            "settle" if text == "keep" => {
+                Ok(vec![self.git_at_root(&["add", "--", path], "resolved")])
+            }
+            "settle" => {
+                let root = &self
+                    .repository
+                    .as_ref()
+                    .ok_or("nessun repository git")?
+                    .root;
+                Ok(vec![
+                    Action::RecordHistory {
+                        paths: vec![root.join(path)],
+                        label: "Prima dell'eliminazione".into(),
+                    },
+                    self.git_at_root(&["rm", "--force", "--quiet", "--", path], "resolved"),
+                ])
+            }
             "push" => Ok(vec![
                 Action::ShowMessage("Push in corso…".into()),
                 self.push(),
@@ -556,11 +664,19 @@ impl Git {
                 "" => output.stdout.trim(),
                 reason => reason,
             };
-            return Err(reason
+            let reason = reason
                 .lines()
                 .map(str::trim)
                 .collect::<Vec<_>>()
-                .join(" · "));
+                .join(" · ");
+            if name != "pulled" {
+                return Err(reason);
+            }
+            // Può aver già cambiato i file, lasciando dei conflitti.
+            self.pull_failed = true;
+            let mut actions = vec![Action::ShowError(reason), Action::ReloadFiles];
+            actions.extend(self.refresh());
+            return Ok(actions);
         }
         let mut actions = match name {
             "rolled-back" => match self.run_rollback() {
@@ -596,6 +712,23 @@ impl Git {
                 Action::ShowMessage("Ramo cambiato".into()),
             ],
             "added" => vec![Action::ShowMessage(format!("Aggiunto a git: {argument}"))],
+            "head" => return self.compare(argument, &output.stdout),
+            "versions" => return self.resolve(argument, &output.stdout),
+            "resolved" => {
+                let left = match &self.repository {
+                    Some(repository) => repository.status.conflicts().count(),
+                    None => 0,
+                };
+                // Lo stato è ancora quello di prima.
+                vec![
+                    Action::ReloadFiles,
+                    Action::ShowMessage(match left.saturating_sub(1) {
+                        0 => "Conflitti risolti: fai il commit per concludere".into(),
+                        1 => "Risolto. Resta 1 file in conflitto".into(),
+                        left => format!("Risolto. Restano {left} file in conflitto"),
+                    }),
+                ]
+            }
             "diff" if output.stdout.is_empty() => {
                 vec![Action::ShowMessage(format!(
                     "{argument}: nessuna differenza"
@@ -613,6 +746,26 @@ impl Git {
         };
         actions.extend(self.refresh());
         Ok(actions)
+    }
+
+    fn compare(&self, path: &str, output: &str) -> Actions {
+        // Una cartella: le differenze di tutti i suoi file, in un solo testo.
+        if output.split(' ').nth(1) == Some("tree") {
+            let arguments = ["diff", "--no-color", "--no-ext-diff", "HEAD", "--", path];
+            return Ok(vec![self.git_at_root(&arguments, &format!("diff:{path}"))]);
+        }
+        let root = &self
+            .repository
+            .as_ref()
+            .ok_or("nessun repository git")?
+            .root;
+        let old = objects(output).map_err(|error| format!("{path}: {error}"))?;
+        Ok(vec![Action::CompareFile {
+            path: root.join(path),
+            old_title: "Ultimo commit".into(),
+            // Un file appena aggiunto non ha una versione precedente.
+            old: old.into_iter().next().flatten().unwrap_or_default(),
+        }])
     }
 
     /// `prefix` è la posizione della cartella nel repository, per esempio `src/app/`.
@@ -660,6 +813,13 @@ impl Git {
             Action::SetFileMarks(marks),
             commit_panel(&repository.status, &repository.root),
         ];
+        let conflicts = repository.status.conflicts().count();
+        if std::mem::take(&mut self.pull_failed) && conflicts > 0 {
+            actions.push(Action::ShowPanel("commit".into()));
+            actions.push(Action::ShowError(
+                "Il pull ha lasciato dei conflitti: aprili dal pannello Commit".into(),
+            ));
+        }
         let head = repository.status.head.clone();
         if head != repository.history_head {
             repository.history_head = head.clone();
@@ -783,6 +943,37 @@ fn history_panel(log: &str) -> Action {
         panel: "history".into(),
         content,
     }
+}
+
+fn choice(value: &str, title: &str, detail: &str) -> Choice {
+    Choice {
+        value: value.into(),
+        title: title.into(),
+        detail: detail.into(),
+    }
+}
+
+/// Legge la risposta di `cat-file --batch`. `None` per gli oggetti che non esistono.
+/// Le righe finiscono con `\n` qualunque cosa ci sia nel repository.
+fn objects(mut output: &str) -> Result<Vec<Option<String>>, String> {
+    let mut found = Vec::new();
+    while let Some((header, rest)) = output.split_once('\n') {
+        output = rest;
+        if header.ends_with(" missing") {
+            found.push(None);
+            continue;
+        }
+        let size = header.rsplit(' ').next().and_then(|size| size.parse().ok());
+        let size: usize = size.ok_or("risposta di git non valida")?;
+        // I byte non validi sono già stati sostituiti: riscriverli rovinerebbe il file.
+        let text = output
+            .get(..size)
+            .filter(|text| !text.contains(['\0', '\u{fffd}']))
+            .ok_or("non è testo UTF-8")?;
+        found.push(Some(text.replace("\r\n", "\n")));
+        output = output.get(size + 1..).unwrap_or_default();
+    }
+    Ok(found)
 }
 
 /// La prima riga di git, che di solito riassume l'operazione.
@@ -955,6 +1146,51 @@ mod tests {
         );
         let actions = finish(&mut git, &actions, "");
         assert!(actions.contains(&Action::ReloadFiles));
+    }
+
+    #[test]
+    fn objects_are_read_by_size() {
+        let output = "a1 blob 5\nè\r\n\n\n:3:b missing\n";
+        assert_eq!(objects(output), Ok(vec![Some("è\n\n".into()), None]));
+        assert!(objects("a1 blob 3\n\u{fffd}\n").is_err());
+    }
+
+    #[test]
+    fn conflicts_offer_what_each_side_has() {
+        let mut git = opened("u UU N... 1 1 1 1 a b c src/a b.rs\0");
+        let actions = git.run_command("resolve", &document("/p/src")).unwrap();
+        assert_eq!(
+            process(&actions).input,
+            ":1:src/a b.rs\n:2:src/a b.rs\n:3:src/a b.rs\n"
+        );
+        let actions = finish(
+            &mut git,
+            &actions,
+            "1 blob 1\na\n2 blob 1\nb\n3 blob 1\nc\n",
+        );
+        let [
+            Action::MergeFile {
+                base,
+                ours,
+                theirs,
+                callback,
+                ..
+            },
+        ] = &actions[..]
+        else {
+            panic!("{actions:?}");
+        };
+        assert_eq!([base, ours, theirs], ["a", "b", "c"]);
+        let actions = git.answered(callback, "").unwrap();
+        assert_eq!(process(&actions).arguments, ["add", "--", "src/a b.rs"]);
+
+        let actions = git.run_command("resolve", &document("/p/src")).unwrap();
+        let missing = "1 blob 1\na\n:2:src/a b.rs missing\n3 blob 1\nc\n";
+        let actions = finish(&mut git, &actions, missing);
+        assert!(matches!(&actions[..], [Action::Choose { choices, .. }] if choices.len() == 2));
+        let actions = git.answered("settle:src/a b.rs", "remove").unwrap();
+        assert!(matches!(actions[0], Action::RecordHistory { .. }));
+        assert_eq!(process(&actions).arguments[0], "rm");
     }
 
     #[test]

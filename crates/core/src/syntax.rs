@@ -385,6 +385,7 @@ impl Language {
         let extension = match name.as_str() {
             "dockerfile" | "containerfile" => "dockerfile",
             "pipfile" => "toml",
+            ".devme" => "json",
             ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" => "sh",
             _ => name.rsplit_once('.')?.1,
         };

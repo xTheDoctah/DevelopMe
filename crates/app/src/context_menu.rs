@@ -52,7 +52,7 @@ impl MenuItem {
     }
 
     /// Un comando del registro, spento se ora non avrebbe effetto.
-    fn known(id: &str, enabled: bool, cx: &App) -> Option<Self> {
+    pub fn known(id: &str, enabled: bool, cx: &App) -> Option<Self> {
         let command = commands::all(cx).iter().find(|command| command.id == id)?;
         Self::command(command, cx).map(|item| Self { enabled, ..item })
     }

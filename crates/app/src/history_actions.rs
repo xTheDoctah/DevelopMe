@@ -1,16 +1,18 @@
-//! Le finestre della cronologia locale: scegliere una versione, confrontarla, ripristinarla.
+//! Cronologia locale, confronti e conflitti: ciò che lega le viste ai file.
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Window};
-use similar::TextDiff;
+use gpui::{Context, Entity, Focusable, Window, prelude::*};
 
-use developme_core::{EditKind, write_file};
+use developme_core::{Document, EditKind, write_file};
+use developme_plugin_api::Response;
 
 use crate::{
-    commands::{HistoryAction, HistoryCommand, RecoverDeleted, ShowLocalHistory},
+    commands::{RecoverDeleted, ShowLocalHistory},
+    compare::{CompareEvent, CompareView},
     file_tree::project_files,
     local_history::age,
+    merge_view::{MergeEvent, MergeView},
     palette::PaletteItem,
     settings::Settings,
     workspace::Workspace,
@@ -72,32 +74,120 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.autosave(window, cx);
         let current = self.editor().read(cx).document.path().map(Path::to_owned);
         let Some(path) = action.path.clone().or(current) else {
             self.show("Il file non è ancora stato salvato", true, cx);
             return;
         };
-        let items: Vec<_> = self
-            .history
-            .versions(&path)
-            .into_iter()
-            .map(|version| PaletteItem {
-                title: age(version.id).into(),
-                source: version.label.into(),
-                action: Box::new(HistoryCommand {
-                    action: HistoryAction::Choose,
-                    path: path.clone(),
-                    version: version.id,
-                }),
-            })
-            .collect();
-        if items.is_empty() {
+        if self.history.versions(&path).is_empty() {
             self.show("Nessuna versione nella cronologia locale", false, cx);
             return;
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let current = self.current_text(&path, cx);
+        let history = self.history.clone();
+        let view = cx.new(|cx| CompareView::of_history(&path, history, current, cx));
+        self.show_compare(view, window, cx);
+    }
+
+    /// Confronta il file con una versione che viene da un plugin.
+    pub fn compare_file(
+        &mut self,
+        path: &Path,
+        old_title: &str,
+        old: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.current_text(path, cx);
+        if current == old {
+            self.show("Nessuna differenza", false, cx);
+            return;
+        }
+        let view = cx.new(|cx| CompareView::new(path, old_title, old, current, cx));
+        self.show_compare(view, window, cx);
+    }
+
+    fn show_compare(
+        &mut self,
+        view: Entity<CompareView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_overlays(window, cx);
-        self.show_palette(items, format!("Cronologia locale di {name}"), window, cx);
+        window.focus(&view.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, view, event: &CompareEvent, window, cx| match event {
+                CompareEvent::Closed => this.close_overlays(window, cx),
+                CompareEvent::OpenOld => {
+                    let compared = view.read(cx);
+                    let name = compared.path().file_name().unwrap_or_default();
+                    // Il nome in fondo conserva l'estensione, e quindi i colori.
+                    let title = format!("{}, {}", compared.old_title, name.to_string_lossy());
+                    let text = compared.old.clone();
+                    this.close_overlays(window, cx);
+                    this.open_text(&title, &text, window, cx);
+                }
+                CompareEvent::Replace(text) => {
+                    let path = view.read(cx).path().to_owned();
+                    let expected = view.read(cx).new.clone();
+                    let message = match this.current_text(&path, cx) == expected {
+                        true => this
+                            .put_text(&path, text, "Prima del ripristino", window, cx)
+                            .err(),
+                        false => Some("Il file è cambiato nel frattempo: riprova".into()),
+                    };
+                    let current = this.current_text(&path, cx);
+                    window.focus(&view.focus_handle(cx), cx);
+                    view.update(cx, |view, cx| {
+                        view.message = message.map(Into::into);
+                        view.set_new(current, cx);
+                    });
+                }
+            },
+        );
+        self.compare = Some((view, subscription));
+        cx.notify();
+    }
+
+    /// Fa risolvere un conflitto e avvisa il plugin quando il risultato è salvato.
+    pub fn merge_file(
+        &mut self,
+        plugin: &str,
+        callback: String,
+        view: Entity<MergeView>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plugin = plugin.to_owned();
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, view, event: &MergeEvent, window, cx| {
+                if let MergeEvent::Apply(text) = event {
+                    let label = "Prima di risolvere i conflitti";
+                    if let Err(error) = this.put_text(&path, text, label, window, cx) {
+                        window.focus(&view.focus_handle(cx), cx);
+                        view.update(cx, |view, cx| {
+                            view.message = Some(error.into());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+                this.merge = None;
+                this.close_overlays(window, cx);
+                if let MergeEvent::Apply(_) = event {
+                    let response = Response::Text(String::new());
+                    this.respond(&plugin, &callback, response, window, cx);
+                }
+            },
+        );
+        self.merge = Some((view, subscription));
+        self.close_overlays(window, cx);
     }
 
     pub fn recover_deleted(
@@ -107,7 +197,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(folder) = action.folder.clone().or_else(|| self.project(cx)) else {
-            self.show("Nessuna cartella aperta", true, cx);
+            self.show("Nessun progetto aperto", true, cx);
             return;
         };
         let items: Vec<_> = self
@@ -133,116 +223,50 @@ impl Workspace {
         self.show_palette(items, "Quale file vuoi recuperare?", window, cx);
     }
 
-    pub fn history_command(
-        &mut self,
-        command: &HistoryCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let path = &command.path;
-        let text = match self.history.read(path, command.version) {
-            Ok(text) => text,
-            Err(error) => {
-                self.show(format!("Versione illeggibile: {error}"), true, cx);
-                return;
-            }
-        };
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        match command.action {
-            HistoryAction::Choose => self.choose_history_action(command, window, cx),
-            HistoryAction::Open => {
-                let title = format!("{}, {name}", age(command.version));
-                self.open_text(&title, &text, window, cx);
-            }
-            HistoryAction::Compare => {
-                let current = self.current_text(path, cx);
-                if current == text {
-                    self.show("Nessuna differenza con il file attuale", false, cx);
-                    return;
-                }
-                let old = format!("{name} ({})", age(command.version));
-                let diff = TextDiff::from_lines(&text, &current)
-                    .unified_diff()
-                    .header(&old, &format!("{name} (attuale)"))
-                    .to_string();
-                self.open_text(&format!("{name}, cronologia.diff"), &diff, window, cx);
-            }
-            HistoryAction::Restore => self.restore_version(path, &text, window, cx),
-        }
-    }
-
-    fn choose_history_action(
-        &mut self,
-        command: &HistoryCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let choices = [
-            ("Confronta con il file attuale", HistoryAction::Compare),
-            ("Ripristina questa versione", HistoryAction::Restore),
-            ("Apri questa versione", HistoryAction::Open),
-        ];
-        let items = choices.map(|(title, action)| PaletteItem {
-            title: title.into(),
-            source: "".into(),
-            action: Box::new(HistoryCommand {
-                action,
-                ..command.clone()
-            }),
-        });
-        let title = format!("Versione di {}", age(command.version));
-        self.close_overlays(window, cx);
-        self.show_palette(items.into(), title, window, cx);
-    }
-
     /// Ciò che si vede nell'editor, o il file su disco se non è aperto.
     fn current_text(&self, path: &Path, cx: &gpui::App) -> String {
         match self.tab_with_path(path, cx) {
             Some(index) => self.all_editors()[index].read(cx).document.text(),
-            None => developme_core::Document::open(path)
+            None => Document::open(path)
                 .map(|document| document.text())
                 .unwrap_or_default(),
         }
     }
 
-    fn restore_version(
+    /// Sostituisce il contenuto di un file e lo salva. È una modifica dell'editor,
+    /// quindi si può annullare; quella di prima resta anche nella cronologia.
+    fn put_text(
         &mut self,
         path: &Path,
         text: &str,
+        label: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         if !path.exists() {
-            let written = path
-                .parent()
+            path.parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| write_file(path, text));
-            if let Err(error) = written {
-                self.show(format!("Impossibile ripristinare: {error}"), true, cx);
-                return;
-            }
+                .and_then(|()| write_file(path, text))
+                .map_err(|error| format!("Impossibile scrivere il file: {error}"))?;
         }
         self.open_path(path, false, window, cx);
-        let editor = self.editor().clone();
-        if editor.read(cx).document.path() != Some(path) && self.tab_with_path(path, cx).is_none() {
-            // Non si è aperto: il motivo è già nella barra di stato.
-            return;
-        }
+        let Some(index) = self.tab_with_path(path, cx) else {
+            return Err("Il file non si può aprire".into());
+        };
+        let editor = self.all_editors()[index].clone();
         let current = editor.read(cx).document.text();
         if current != text {
-            self.record_text(path, &current, "Prima del ripristino", cx);
-            // Una modifica normale, quindi si può anche annullare con ctrl+Z.
+            self.record_text(path, &current, label, cx);
             editor.update(cx, |editor, cx| {
                 let end = editor.document.len();
                 editor.document.replace(0..end, text, EditKind::Other);
                 editor.changed(window, cx);
             });
-            self.save(editor, false, window, cx).detach();
         }
+        self.store(&editor, path, window, cx)?;
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.reveal(path, cx));
         }
-        self.refresh_all(window, cx);
-        self.show("Versione ripristinata", false, cx);
+        Ok(())
     }
 }

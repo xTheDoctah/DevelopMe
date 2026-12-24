@@ -2,9 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod compare;
 mod console;
 mod context_menu;
 mod detect;
+mod diff;
 mod docks;
 mod editor;
 mod editor_element;
@@ -14,9 +16,13 @@ mod history_actions;
 mod icons;
 mod local_history;
 mod menu_bar;
+mod merge_view;
+mod new_project;
 mod palette;
 mod panel_view;
 mod process;
+mod project;
+mod project_actions;
 mod run;
 mod run_settings;
 mod settings;

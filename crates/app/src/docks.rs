@@ -9,7 +9,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    commands::{self, MoveTool, OpenFolder},
+    commands::{self, MoveTool, NewProject, OpenFolder},
     context_menu::MenuItem,
     icons::{self, icon},
     panel_view::PanelView,
@@ -584,10 +584,15 @@ fn no_folder(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
         .child(
             div()
                 .text_color(colors.muted)
-                .child("Nessuna cartella aperta"),
+                .child("Nessun progetto aperto"),
         )
         .child(
-            button("open-folder", "Apri cartella…", colors)
+            button("new-project", "Nuovo progetto…", colors)
+                .debug_selector(|| "new-project".into())
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx)),
+        )
+        .child(
+            button("open-folder", "Apri progetto…", colors)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)),
         )
 }

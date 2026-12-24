@@ -39,8 +39,10 @@ actions!(
     [
         New,
         Open,
+        NewProject,
         OpenFolder,
         CloseFolder,
+        DetectProject,
         Save,
         SaveAs,
         SaveAll,
@@ -152,22 +154,6 @@ pub struct RecoverDeleted {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum HistoryAction {
-    Choose,
-    Compare,
-    Restore,
-    Open,
-}
-
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = workspace, no_json)]
-pub struct HistoryCommand {
-    pub action: HistoryAction,
-    pub path: std::path::PathBuf,
-    pub version: u64,
-}
-
-#[derive(Clone, Copy, PartialEq)]
 pub enum FileAction {
     NewFile,
     NewFolder,
@@ -263,8 +249,16 @@ fn builtin() -> Vec<Command> {
         Box::new(Open),
     );
     add(
+        "file.new-project",
+        "Nuovo progetto…",
+        "File",
+        None,
+        None,
+        Box::new(NewProject),
+    );
+    add(
         "file.open-folder",
-        "Apri cartella…",
+        "Apri progetto…",
         "File",
         None,
         None,
@@ -272,11 +266,19 @@ fn builtin() -> Vec<Command> {
     );
     add(
         "file.close-folder",
-        "Chiudi cartella",
+        "Chiudi progetto",
         "File",
         None,
         None,
         Box::new(CloseFolder),
+    );
+    add(
+        "file.detect-project",
+        "Rileva di nuovo il tipo di progetto",
+        "File",
+        None,
+        None,
+        Box::new(DetectProject),
     );
     add("file.save", "Salva", "File", None, None, Box::new(Save));
     add(
@@ -685,9 +687,13 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
         (
             "File",
             &[
+                "file.new-project",
+                "file.open-folder",
+                "file.close-folder",
+                "file.detect-project",
+                "-",
                 "file.new",
                 "file.open",
-                "file.open-folder",
                 "-",
                 "file.save",
                 "file.save-as",
@@ -697,7 +703,6 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "file.recover-deleted",
                 "-",
                 "file.close",
-                "file.close-folder",
                 "-",
                 "app.settings",
                 "-",

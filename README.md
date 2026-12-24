@@ -17,6 +17,28 @@ Su macOS serve Xcode, su Windows i Build Tools di Visual Studio. Poi:
 
 Accetta una cartella o un file. Senza argomenti riapre l'ultimo progetto con le sue schede.
 
+## Progetti
+
+File, Nuovo progetto crea una cartella con i file per cominciare: vuoto, Java con Maven o Gradle,
+JavaScript, TypeScript, Python con pip o uv, Rust. File, Apri progetto apre una cartella esistente.
+Le due voci sono anche nel menu del nome del progetto, in alto.
+
+Il file `.devme`, nella cartella del progetto, ne contiene la configurazione e si può condividere
+con git. Se manca, Apri progetto riconosce gli strumenti usati e lo crea:
+
+    {
+      "name": "negozio",
+      "modules": [
+        { "type": "maven", "directory": "", "workspace": true },
+        { "type": "node", "directory": "frontend", "workspace": false }
+      ],
+      "configurations": []
+    }
+
+I tipi sono `cargo`, `maven`, `gradle`, `node` e `python`. `workspace` indica un progetto che ne
+raccoglie altri, `configurations` le configurazioni di esecuzione. L'editor propone i comandi dei
+soli moduli elencati: se aggiungi uno strumento, usa File, Rileva di nuovo il tipo di progetto.
+
 ## Scorciatoie
 
 Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Scorciatoie.
@@ -61,16 +83,24 @@ sono nel menu Git. La barra di stato mostra ramo e modifiche, l'albero colora i 
 | Annulla modifiche (rollback), con conferma | ctrl+alt+Z | cmd+alt+Z |
 
 Il commit prende solo i file spuntati nel pannello, qualunque cosa ci sia in staging. I file
-nuovi partono senza spunta. Un clic su un file mostra le differenze, uno su un commit della
-cronologia ne mostra il contenuto.
+nuovi partono senza spunta. Un clic su un file affianca l'ultimo commit al file attuale, uno su un
+commit della cronologia ne mostra il contenuto.
+
+Nel confronto le frecce al centro riportano indietro una modifica alla volta; F7 e shift+F7 passano
+alla successiva e alla precedente, Esc chiude.
+
+Un clic su un file in conflitto, o Git, Risolvi conflitti, apre tre colonne: la versione corrente, il
+risultato e quella in arrivo. Le modifiche fatte da una parte sola sono già nel risultato. In ogni
+conflitto le frecce accettano una parte, o entrambe nell'ordine dei clic, e la matita permette di
+scrivere il testo a mano. Applica salva il file e lo segna come risolto; il commit resta da fare.
 
 Il rollback riporta all'ultimo commit un file, una cartella o i file spuntati nel pannello Commit.
 I file nuovi non si toccano; quelli solo aggiunti a git escono da git ma restano su disco.
 
 ## Cronologia locale
 
-File, Cronologia locale mostra le versioni precedenti del file, anche senza git: si possono
-confrontare, aprire o ripristinare. Si conservano i file di testo a ogni salvataggio (quelli entro
+File, Cronologia locale elenca le versioni precedenti del file, anche senza git, e le affianca a
+quella attuale: si ripristinano per intero o una modifica alla volta. Si conservano i file di testo a ogni salvataggio (quelli entro
 un minuto contano come uno), prima di un rollback o di un'eliminazione e quando cambiano fuori
 dall'editor mentre sono aperti. File, Recupera file eliminati ritrova quelli cancellati dall'albero.
 
@@ -111,7 +141,8 @@ progetto, nella cartella aperta o nelle sue sottocartelle dirette:
 (serve Node 22.18 o successivo, oppure `tsx`) e Java con un `main`; non i file Java dei progetti Gradle.
 
 Le altre configurazioni (comando, cartella, variabili d'ambiente) si creano con la matita e
-finiscono in `.developme/run.json`, condivisibile con git.
+finiscono in `.devme`. Quelle del vecchio `.developme/run.json` si leggono finché `.devme` non esiste,
+poi vengono copiate lì.
 
 | Azione | Linux e Windows | macOS |
 |---|---|---|

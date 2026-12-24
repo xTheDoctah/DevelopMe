@@ -240,6 +240,13 @@ impl LocalHistory {
     }
 }
 
+/// Data e ora locali di una versione.
+pub fn date(id: u64) -> String {
+    let time = jiff::Timestamp::from_millisecond(id as i64).unwrap_or_default();
+    let time = time.to_zoned(jiff::tz::TimeZone::system());
+    time.strftime("%d/%m/%Y %H:%M").to_string()
+}
+
 /// Per esempio "3 minuti fa".
 pub fn age(id: u64) -> String {
     let seconds = now().saturating_sub(id) / 1000;
