@@ -12,6 +12,7 @@ impl Plugin for TextTools {
             id: id.into(),
             title: title.into(),
             default_keys: None,
+            for_files: false,
         };
         Manifest {
             api_version: API_VERSION,

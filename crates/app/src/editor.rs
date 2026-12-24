@@ -143,6 +143,26 @@ impl Editor {
         });
     }
 
+    fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        // Dentro la selezione il menu agisce su quella; fuori, sul punto cliccato.
+        if let Some(offset) = self.offset_at(event.position)
+            && !self.document.selection().range().contains(&offset)
+        {
+            self.edit(window, cx, |document| {
+                document.set_selection(Selection::cursor(offset))
+            });
+        }
+        let menu = EditorMenu {
+            position: event.position,
+            read_only: self.document.is_read_only(),
+            has_selection: !self.document.selection().is_empty(),
+            is_file: self.gutter,
+        };
+        window.dispatch_action(Box::new(menu), cx);
+    }
+
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
             return;
@@ -414,6 +434,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste_clipboard))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_scroll(cx.listener(Self::scroll))
             .child(EditorElement::new(
                 cx.entity(),

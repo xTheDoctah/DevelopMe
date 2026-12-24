@@ -42,7 +42,7 @@ enum Kind {
     Count(fn(&mut Preferences) -> &mut usize),
 }
 
-const OPTIONS: [PreferenceOption; 10] = [
+const OPTIONS: [PreferenceOption; 11] = [
     PreferenceOption {
         section: Section::General,
         id: "ui-font-size",
@@ -86,6 +86,13 @@ const OPTIONS: [PreferenceOption; 10] = [
             step: 0.5,
             unit: " s",
         },
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "local-history",
+        title: "Cronologia locale",
+        detail: "Conserva per 30 giorni copie dei file di testo che salvi, rinomini o elimini",
+        kind: Kind::Toggle(|preferences| &mut preferences.local_history),
     },
     PreferenceOption {
         section: Section::Editor,

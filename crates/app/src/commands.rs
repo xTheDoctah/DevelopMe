@@ -105,6 +105,98 @@ pub struct OpenFile {
     pub path: std::path::PathBuf,
 }
 
+/// Clic destro in un editor o in un campo di testo.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = editor, no_json)]
+pub struct EditorMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+    pub read_only: bool,
+    pub has_selection: bool,
+    /// È l'editor di una scheda.
+    pub is_file: bool,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct CopyText {
+    pub text: String,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct RunFile {
+    pub path: std::path::PathBuf,
+}
+
+/// Un comando di plugin su un file scelto con il clic destro.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct FilePluginCommand {
+    pub plugin: String,
+    pub command: String,
+    pub path: std::path::PathBuf,
+}
+
+/// Senza `path`, del file aperto.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ShowLocalHistory {
+    pub path: Option<std::path::PathBuf>,
+}
+
+/// Senza `folder`, in tutto il progetto.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct RecoverDeleted {
+    pub folder: Option<std::path::PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum HistoryAction {
+    Choose,
+    Compare,
+    Restore,
+    Open,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct HistoryCommand {
+    pub action: HistoryAction,
+    pub path: std::path::PathBuf,
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FileAction {
+    NewFile,
+    NewFolder,
+    Rename,
+    Delete,
+    Reveal,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct FileCommand {
+    pub action: FileAction,
+    pub path: std::path::PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum TabAction {
+    Close,
+    CloseOthers,
+    CloseAll,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct TabCommand {
+    pub action: TabAction,
+    pub editor: gpui::EntityId,
+}
+
 /// La risposta dell'utente a una domanda di un plugin.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -210,6 +302,22 @@ fn builtin() -> Vec<Command> {
         Some("ctrl-f4"),
         Some("cmd-w"),
         Box::new(CloseTab),
+    );
+    add(
+        "file.local-history",
+        "Cronologia locale…",
+        "File",
+        None,
+        None,
+        Box::new(ShowLocalHistory { path: None }),
+    );
+    add(
+        "file.recover-deleted",
+        "Recupera file eliminati…",
+        "File",
+        None,
+        None,
+        Box::new(RecoverDeleted { folder: None }),
     );
     add(
         "app.settings",
@@ -584,6 +692,9 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "file.save",
                 "file.save-as",
                 "file.save-all",
+                "-",
+                "file.local-history",
+                "file.recover-deleted",
                 "-",
                 "file.close",
                 "file.close-folder",

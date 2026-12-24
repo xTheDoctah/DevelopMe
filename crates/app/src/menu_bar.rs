@@ -1,8 +1,8 @@
 //! Barra dei menu dentro la finestra. Su macOS c'è già quella di sistema.
 
-use gpui::{Context, MouseButton, Pixels, Window, div, prelude::*, px};
+use gpui::{Context, MouseButton, Pixels, div, prelude::*, px};
 
-use crate::{commands, theme, widgets::popup, workspace::Workspace};
+use crate::{commands, context_menu::MenuItem, theme, widgets::popup, workspace::Workspace};
 
 pub const HEIGHT: Pixels = px(40.);
 const LEFT: Pixels = px(6.);
@@ -65,54 +65,11 @@ impl Workspace {
             .take(index)
             .fold(LEFT, |left, (title, _)| left + title_width(title));
         let (_, commands) = (index < menus.len()).then(|| menus.swap_remove(index))?;
-        let items: Vec<_> = commands
+        let items = commands
             .into_iter()
-            .map(|command| {
-                command.map(|command| {
-                    let keys = commands::shortcut(command, cx);
-                    (
-                        command.id.clone(),
-                        command.title.clone(),
-                        keys,
-                        command.action.boxed_clone(),
-                    )
-                })
-            })
+            .map(|command| command.and_then(|command| MenuItem::command(command, cx)))
             .collect();
-        let rows = items.into_iter().map(|item| {
-            let Some((id, title, keys, action)) = item else {
-                return div()
-                    .my_1()
-                    .h(px(1.))
-                    .bg(colors.outline())
-                    .into_any_element();
-            };
-            let selector = format!("item-{id}");
-            div()
-                .id(id)
-                .debug_selector(|| selector)
-                .flex()
-                .justify_between()
-                .gap_8()
-                .px_3()
-                .py_1()
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(move |row| row.bg(colors.selection))
-                .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
-                    this.open_menu = None;
-                    cx.notify();
-                    window.dispatch_action(action.boxed_clone(), cx);
-                }))
-                .child(title)
-                .child(
-                    div()
-                        .text_color(colors.muted)
-                        .child(keys.unwrap_or_default()),
-                )
-                .into_any_element()
-        });
-        let rows: Vec<_> = rows.collect();
+        let rows = Self::menu_rows(items, cx);
         Some(
             div()
                 .absolute()

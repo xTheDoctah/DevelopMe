@@ -58,10 +58,31 @@ sono nel menu Git. La barra di stato mostra ramo e modifiche, l'albero colora i 
 | Push, con conferma | ctrl+shift+K | cmd+shift+K |
 | Aggiorna progetto (pull) | ctrl+T | cmd+T |
 | Aggiungi file a git | ctrl+alt+A | cmd+alt+A |
+| Annulla modifiche (rollback), con conferma | ctrl+alt+Z | cmd+alt+Z |
 
 Il commit prende solo i file spuntati nel pannello, qualunque cosa ci sia in staging. I file
 nuovi partono senza spunta. Un clic su un file mostra le differenze, uno su un commit della
 cronologia ne mostra il contenuto.
+
+Il rollback riporta all'ultimo commit un file, una cartella o i file spuntati nel pannello Commit.
+I file nuovi non si toccano; quelli solo aggiunti a git escono da git ma restano su disco.
+
+## Cronologia locale
+
+File, Cronologia locale mostra le versioni precedenti del file, anche senza git: si possono
+confrontare, aprire o ripristinare. Si conservano i file di testo a ogni salvataggio (quelli entro
+un minuto contano come uno), prima di un rollback o di un'eliminazione e quando cambiano fuori
+dall'editor mentre sono aperti. File, Recupera file eliminati ritrova quelli cancellati dall'albero.
+
+Le copie durano 30 giorni, fino a 100 per file, per file sotto i 2 MB. Stanno in `local-history`
+nella cartella di configurazione, leggibile solo da te, e comprendono anche file come `.env`: si
+spegne da Impostazioni, Generale. Eliminando una cartella, i file ignorati da git non si conservano.
+
+## Clic destro
+
+Editor, campi di testo, albero dei file, schede, righe del pannello Commit e icone dei pannelli
+hanno un menu contestuale. Dall'albero si creano, rinominano ed eliminano file e cartelle.
+L'eliminazione non passa dal cestino.
 
 ## Pannelli
 

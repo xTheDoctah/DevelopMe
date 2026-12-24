@@ -31,6 +31,7 @@ pub struct Preferences {
     pub autosave: bool,
     pub autosave_seconds: f32,
     pub reopen_project: bool,
+    pub local_history: bool,
     pub disabled_plugins: BTreeSet<String>,
     /// Solo le scorciatoie cambiate. `null` significa "nessuna scorciatoia".
     pub keybindings: BTreeMap<String, Option<String>>,
@@ -51,6 +52,7 @@ impl Default for Preferences {
             autosave: true,
             autosave_seconds: 2.,
             reopen_project: true,
+            local_history: true,
             disabled_plugins: BTreeSet::new(),
             keybindings: BTreeMap::new(),
         }
@@ -325,6 +327,11 @@ impl Settings {
         self.change(|preferences| {
             preferences.keybindings.remove(command);
         })
+    }
+
+    /// Dove stanno le copie della cronologia locale.
+    pub fn history_directory(&self) -> PathBuf {
+        self.directory.join("local-history")
     }
 
     // --- Sessione ---

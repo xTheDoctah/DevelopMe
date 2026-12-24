@@ -1,12 +1,12 @@
 //! Disegna il pannello descritto da un plugin: righe, campo di testo e pulsanti.
 
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, path::PathBuf};
 
 use developme_core::EditKind;
 use developme_plugin_api::{PanelContent, PanelEvent};
 use gpui::{
-    Context, Entity, EventEmitter, KeyDownEvent, MouseButton, Window, div, prelude::*, px,
-    uniform_list,
+    Context, Entity, EventEmitter, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::{
@@ -19,6 +19,7 @@ pub enum PanelViewEvent {
     Plugin(PanelEvent),
     /// Esc: il cursore torna all'editor.
     Leave,
+    Menu(PathBuf, Point<Pixels>),
 }
 
 pub struct PanelView {
@@ -147,6 +148,15 @@ impl PanelView {
                             cx.emit(PanelViewEvent::Plugin(event));
                         }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            let row = this.content.rows.get(index);
+                            if let Some(file) = row.and_then(|row| row.file.clone()) {
+                                cx.emit(PanelViewEvent::Menu(file, event.position));
+                            }
+                        }),
+                    )
                     .children(checkbox)
                     .child(
                         div()

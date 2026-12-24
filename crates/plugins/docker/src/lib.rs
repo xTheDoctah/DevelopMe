@@ -50,6 +50,7 @@ impl Plugin for Docker {
             id: id.into(),
             title: title.into(),
             default_keys: None,
+            for_files: false,
         };
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
@@ -391,6 +392,7 @@ impl Docker {
             detail: format!("{}, {}", container.status, container.image),
             mark: container.running.then_some(MarkKind::Added),
             checked: None,
+            file: None,
         });
         let images = self.images.iter().map(|image| PanelRow {
             value: format!("image:{}", image.id),

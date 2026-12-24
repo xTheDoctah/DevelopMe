@@ -3,14 +3,15 @@
 use developme_plugin_api::DockSide;
 use gpui::{
     AnyElement, AnyView, App, Context, CursorStyle, Div, Entity, FontWeight, MouseButton,
-    MouseMoveEvent, Pixels, Stateful, Subscription, Window, div, prelude::*, px, relative,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Stateful, Subscription, Window, div, prelude::*,
+    px, relative,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     commands::{self, MoveTool, OpenFolder},
+    context_menu::MenuItem,
     icons::{self, icon},
-    palette::PaletteItem,
     panel_view::PanelView,
     theme,
     widgets::{button, icon_button},
@@ -196,25 +197,20 @@ impl Workspace {
     }
 
     /// Le posizioni possibili, per chi non vuole trascinare.
-    fn ask_tool_place(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn tool_menu(&mut self, id: &str, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(tool) = self.tools.iter().find(|tool| tool.id == id) else {
             return;
         };
-        let title = format!("Sposta il pannello {}", tool.title);
         let items = [DockSide::Left, DockSide::Right, DockSide::Bottom]
             .into_iter()
             .filter(|side| *side != tool.side)
-            .map(|side| PaletteItem {
-                title: format!("Sposta {}", side_name(side)).into(),
-                source: "".into(),
-                action: Box::new(MoveTool {
-                    id: id.to_owned(),
-                    side,
-                }),
+            .map(|side| {
+                let id = id.to_owned();
+                let title = format!("Sposta {}", side_name(side));
+                MenuItem::new(side_name(side), title, MoveTool { id, side })
             })
             .collect();
-        self.close_overlays(window, cx);
-        self.show_palette(items, title, window, cx);
+        self.show_context_menu(position, items, cx);
     }
 
     fn has_right_stripe(&self) -> bool {
@@ -368,7 +364,9 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(&id, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, window, cx| this.ask_tool_place(&menu_id, window, cx)),
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.tool_menu(&menu_id, event.position, cx)
+                }),
             )
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .drag_over::<DraggedTool>(move |button, _, _, _| button.bg(colors.accent))

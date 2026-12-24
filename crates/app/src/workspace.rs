@@ -13,20 +13,22 @@ use developme_plugin_api::{
     PluginHost, Process, ProcessOutput, Response,
 };
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, PathPromptOptions,
-    PromptButton, PromptLevel, Rgba, SharedString, Subscription, Task, WeakEntity, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px, rgba,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, PathPromptOptions, PromptButton, PromptLevel, Rgba, SharedString, Subscription,
+    Task, WeakEntity, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 
 use crate::{
     commands::{self, *},
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
+    context_menu::ContextMenu,
     detect,
     docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
     frame,
     icons::{self, icon},
+    local_history::LocalHistory,
     menu_bar,
     palette::{Palette, PaletteEvent, PaletteItem},
     panel_view::{PanelView, PanelViewEvent},
@@ -67,6 +69,7 @@ pub struct Workspace {
     /// Il lato di cui si sta trascinando il bordo.
     pub resizing: Option<DockSide>,
     pub open_menu: Option<usize>,
+    pub context_menu: Option<ContextMenu>,
     pub palette: Option<(Entity<Palette>, Subscription)>,
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
     pub prompt: Option<(Entity<TextPrompt>, Subscription)>,
@@ -76,15 +79,16 @@ pub struct Workspace {
     /// Le configurazioni salvate, poi quelle riconosciute dal progetto.
     configurations: Vec<RunConfiguration>,
     selected_run: Option<String>,
-    plugins: PluginHost,
+    pub plugins: PluginHost,
+    pub history: LocalHistory,
     /// Testi fissi nella barra di stato, per plugin.
-    plugin_status: BTreeMap<String, String>,
+    pub plugin_status: BTreeMap<String, String>,
     file_marks: BTreeMap<String, Vec<FileMark>>,
     message: Option<Message>,
     /// Riparte a ogni modifica.
     autosave_timer: Option<Task<()>>,
     /// Una finestra di dialogo è aperta: non aprirne altre.
-    prompting: bool,
+    pub prompting: bool,
     title: String,
     /// Falso se l'editor è stato avviato su un singolo file: non deve sostituire
     /// il progetto da riaprire.
@@ -120,6 +124,14 @@ impl Workspace {
             }
         });
 
+        let history = LocalHistory::new(cx.global::<Settings>().history_directory());
+        cx.background_executor()
+            .spawn({
+                let history = history.clone();
+                async move { history.prune() }
+            })
+            .detach();
+
         let mut tools = vec![Tool {
             id: PROJECT.into(),
             title: "Progetto".into(),
@@ -136,6 +148,9 @@ impl Workspace {
                         this.panel_event(&plugin, &id, event.clone(), window, cx)
                     }
                     PanelViewEvent::Leave => this.close_overlays(window, cx),
+                    PanelViewEvent::Menu(path, position) => {
+                        this.tree_menu(path, path.is_dir(), *position, cx)
+                    }
                 }
             });
             tools.push(Tool {
@@ -169,6 +184,7 @@ impl Workspace {
             layout: session.layout,
             resizing: None,
             open_menu: None,
+            context_menu: None,
             palette: None,
             settings: None,
             prompt: None,
@@ -178,6 +194,7 @@ impl Workspace {
             configurations: Vec::new(),
             selected_run: session.selected_run,
             plugins,
+            history,
             plugin_status: BTreeMap::new(),
             file_marks: BTreeMap::new(),
             message: None,
@@ -228,6 +245,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn message_text(&self) -> Option<String> {
+        Some(self.message.as_ref()?.text.to_string())
+    }
+
+    #[cfg(test)]
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }
@@ -243,7 +265,7 @@ impl Workspace {
         }
     }
 
-    fn show(&mut self, text: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
+    pub fn show(&mut self, text: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
         let expiry = (!is_error).then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
@@ -288,7 +310,7 @@ impl Workspace {
     }
 
     /// La scheda attiva mostra un altro documento, o lo stesso con un altro percorso.
-    fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_title(window, cx);
         let path = self.editor().read(cx).document.path().map(Path::to_owned);
         if let Some((tree, _)) = &self.tree {
@@ -302,26 +324,41 @@ impl Workspace {
         self.activate((self.active + step) % self.tabs.len(), window, cx);
     }
 
-    fn close_tab(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
-        self.with_changes_handled(vec![editor.clone()], window, cx, move |this, window, cx| {
-            let Some(index) = this.tabs.iter().position(|tab| tab.editor == editor) else {
-                return;
-            };
-            this.tabs.remove(index);
-            if this.tabs.is_empty() {
-                this.add_tab(Document::default(), window, cx);
-                return;
-            }
-            let active = if index < this.active {
-                this.active - 1
-            } else {
-                this.active
-            };
-            this.activate(active.min(this.tabs.len() - 1), window, cx);
+    /// Chiude le schede, dopo aver chiesto cosa fare delle modifiche.
+    pub fn close_tabs(
+        &mut self,
+        editors: Vec<Entity<Editor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_changes_handled(editors.clone(), window, cx, move |this, window, cx| {
+            this.remove_tabs(&editors, window, cx)
         });
     }
 
-    fn tab_with_path(&self, path: &Path, cx: &App) -> Option<usize> {
+    /// Toglie le schede senza salvare.
+    pub fn remove_tabs(
+        &mut self,
+        editors: &[Entity<Editor>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.tabs.len();
+        let current = self.editor().clone();
+        self.tabs.retain(|tab| !editors.contains(&tab.editor));
+        if self.tabs.len() == count {
+            return;
+        }
+        if self.tabs.is_empty() {
+            self.add_tab(Document::default(), window, cx);
+            return;
+        }
+        let active = self.tabs.iter().position(|tab| tab.editor == current);
+        let active = active.unwrap_or(self.active.min(self.tabs.len() - 1));
+        self.activate(active, window, cx);
+    }
+
+    pub fn tab_with_path(&self, path: &Path, cx: &App) -> Option<usize> {
         self.tabs.iter().position(|tab| {
             tab.editor
                 .read(cx)
@@ -361,6 +398,9 @@ impl Workspace {
             }
         };
         self.message = None;
+        if path.exists() {
+            self.record_text(path, &document.text(), "Aperto", cx);
+        }
         if self.editor().read(cx).document.is_pristine() {
             self.editor()
                 .clone()
@@ -410,7 +450,7 @@ impl Workspace {
     }
 
     /// Restituisce `true` se il documento è stato scritto.
-    fn save(
+    pub fn save(
         &mut self,
         editor: Entity<Editor>,
         ask_path: bool,
@@ -499,6 +539,8 @@ impl Workspace {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == *editor) {
             tab.autosave_failed = false;
         }
+        let text = editor.read(cx).document.text();
+        self.record_saved(path, &text, cx);
         self.document_changed(window, cx);
         self.refresh_tree(cx);
         if same_file(path, &cx.global::<Settings>().path()) {
@@ -527,7 +569,7 @@ impl Workspace {
         }
     }
 
-    fn save_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut failures = Vec::new();
         for editor in self.all_editors() {
             let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == editor) else {
@@ -654,7 +696,7 @@ impl Workspace {
         .detach();
     }
 
-    fn all_editors(&self) -> Vec<Entity<Editor>> {
+    pub fn all_editors(&self) -> Vec<Entity<Editor>> {
         self.tabs.iter().map(|tab| tab.editor.clone()).collect()
     }
 
@@ -672,7 +714,7 @@ impl Workspace {
 
     // --- Esecuzione ---
 
-    fn project(&self, cx: &App) -> Option<PathBuf> {
+    pub fn project(&self, cx: &App) -> Option<PathBuf> {
         let (tree, _) = self.tree.as_ref()?;
         Some(tree.read(cx).root().to_owned())
     }
@@ -744,7 +786,12 @@ impl Workspace {
         self.run_in_console(configuration.console(&project), window, cx);
     }
 
-    fn run_in_console(&mut self, spec: ConsoleSpec, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run_in_console(
+        &mut self,
+        spec: ConsoleSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.console
             .update(cx, |console, cx| console.run(spec, window, cx));
         self.open_tool(RUN, window, cx);
@@ -990,6 +1037,11 @@ impl Workspace {
             |this, _, event: &FileTreeEvent, window, cx| match event {
                 FileTreeEvent::Open(path) => this.open_path(path, false, window, cx),
                 FileTreeEvent::Failed(error) => this.show(error.clone(), true, cx),
+                FileTreeEvent::Menu {
+                    path,
+                    is_directory,
+                    position,
+                } => this.tree_menu(path, *is_directory, *position, cx),
             },
         );
         self.tree = Some((tree, subscription));
@@ -1017,12 +1069,19 @@ impl Workspace {
     /// Aggiorna i documenti senza modifiche se il file è cambiato sul disco.
     fn reload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for editor in self.all_editors() {
+            let mut changed = false;
             editor.update(cx, |editor, cx| {
                 // Un file sparito o illeggibile resta com'era nell'editor.
                 if editor.document.reload().unwrap_or(false) {
                     editor.changed(window, cx);
+                    changed = true;
                 }
             });
+            let document = &editor.read(cx).document;
+            if let Some(path) = document.path().filter(|_| changed).map(Path::to_owned) {
+                let text = document.text();
+                self.record_text(&path, &text, "Cambiato fuori dall'editor", cx);
+            }
         }
     }
 
@@ -1127,6 +1186,26 @@ impl Workspace {
         self.apply(&action.plugin, response, &editor, window, cx);
     }
 
+    pub fn file_plugin_command(
+        &mut self,
+        action: &FilePluginCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.autosave(window, cx);
+        let editor = self.editor().clone();
+        let mut snapshot = self.snapshot(&editor, cx);
+        if snapshot.path.as_ref() != Some(&action.path) {
+            snapshot.path = Some(action.path.clone());
+            snapshot.text.clear();
+            snapshot.selection = 0..0;
+        }
+        let response = self
+            .plugins
+            .run_command(&action.plugin, &action.command, &snapshot);
+        self.apply(&action.plugin, response, &editor, window, cx);
+    }
+
     fn apply(
         &mut self,
         plugin: &str,
@@ -1173,6 +1252,9 @@ impl Workspace {
                     if let Some(view) = self.panel(plugin, &panel) {
                         view.update(cx, |view, cx| view.clear_input(window, cx));
                     }
+                }
+                PluginAction::RecordHistory { paths, label } => {
+                    self.record_files(&paths, &label, cx)
                 }
                 PluginAction::ReloadFiles => {
                     self.reload_files(window, cx);
@@ -1248,7 +1330,13 @@ impl Workspace {
     }
 
     /// Riusa la scheda con lo stesso titolo, se l'utente non l'ha modificata.
-    fn open_text(&mut self, title: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_text(
+        &mut self,
+        title: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let document = Document::with_title(title, text);
         let existing = self.tabs.iter().position(|tab| {
             let open = &tab.editor.read(cx).document;
@@ -1309,8 +1397,36 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask(
+            title,
+            multiline,
+            "",
+            window,
+            cx,
+            move |this, text, window, cx| {
+                this.respond(
+                    &plugin,
+                    &callback,
+                    Response::Text(text.to_owned()),
+                    window,
+                    cx,
+                )
+            },
+        );
+    }
+
+    /// Chiede un testo e lo passa a `then`, se l'utente conferma.
+    pub fn ask(
+        &mut self,
+        title: String,
+        multiline: bool,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.close_overlays(window, cx);
-        let prompt = cx.new(|cx| TextPrompt::new(title, multiline, cx));
+        let prompt = cx.new(|cx| TextPrompt::new(title, multiline, text, cx));
         window.focus(&prompt.focus_handle(cx), cx);
         let subscription = cx.subscribe_in(
             &prompt,
@@ -1318,7 +1434,7 @@ impl Workspace {
             move |this, _, event: &TextPromptEvent, window, cx| {
                 this.close_overlays(window, cx);
                 if let TextPromptEvent::Confirmed(text) = event {
-                    this.respond(&plugin, &callback, Response::Text(text.clone()), window, cx);
+                    then(this, text, window, cx);
                 }
             },
         );
@@ -1359,6 +1475,7 @@ impl Workspace {
         self.prompt = None;
         self.run_settings = None;
         self.open_menu = None;
+        self.context_menu = None;
         window.focus(&self.editor().focus_handle(cx), cx);
         cx.notify();
     }
@@ -1481,8 +1598,9 @@ impl Workspace {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.open_menu.take().is_some() {
-            cx.notify();
+        // Qualunque tasto chiude il menu; Esc non fa altro.
+        if self.close_menus(cx) && event.keystroke.key == "escape" {
+            cx.stop_propagation();
         }
     }
 
@@ -1496,6 +1614,7 @@ impl Workspace {
             let name = name_of(document);
             let (source, tint) = icons::file_icon(Path::new(&name), colors);
             let editor = tab.editor.clone();
+            let menu_editor = editor.clone();
             let active = index == self.active;
             let group = SharedString::from(format!("tab-{index}"));
             div()
@@ -1513,6 +1632,13 @@ impl Workspace {
                 .hover(move |tab| tab.bg(colors.hover))
                 .when(!active, |tab| tab.text_color(colors.muted))
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
+                .debug_selector(|| format!("tab-{index}"))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.tab_menu(&menu_editor, event.position, cx)
+                    }),
+                )
                 .child(icon(source, 16., tint))
                 .child(format!("{marker}{name}"))
                 .child(
@@ -1534,7 +1660,7 @@ impl Workspace {
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.close_tab(editor.clone(), window, cx);
+                                    this.close_tabs(vec![editor.clone()], window, cx);
                                 },
                             )),
                         ),
@@ -1736,7 +1862,7 @@ fn name_of(document: &Document) -> String {
 }
 
 /// Riconosce lo stesso file anche attraverso collegamenti simbolici.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -1758,7 +1884,7 @@ impl Render for Workspace {
             .bg(colors.background)
             .text_color(colors.text)
             .text_size(px(cx.global::<Settings>().preferences().ui_font_size))
-            .on_key_down(cx.listener(Self::key_down))
+            .capture_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &New, window, cx| {
                 this.add_tab(Document::default(), window, cx)
             }))
@@ -1788,7 +1914,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::save_all))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_tab(this.editor().clone(), window, cx)
+                this.close_tabs(vec![this.editor().clone()], window, cx)
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
@@ -1806,6 +1932,15 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &FocusEditor, window, cx| this.close_overlays(window, cx)),
             )
+            .on_action(cx.listener(|this, menu: &EditorMenu, _, cx| this.editor_menu(menu, cx)))
+            .on_action(cx.listener(Self::copy_text))
+            .on_action(cx.listener(Self::file_plugin_command))
+            .on_action(cx.listener(Self::local_history))
+            .on_action(cx.listener(Self::recover_deleted))
+            .on_action(cx.listener(Self::history_command))
+            .on_action(cx.listener(Self::run_file))
+            .on_action(cx.listener(Self::file_command))
+            .on_action(cx.listener(Self::tab_command))
             .on_action(cx.listener(Self::run_selected))
             .on_action(cx.listener(Self::choose_configuration))
             .on_action(cx.listener(Self::edit_configurations))
@@ -1880,6 +2015,7 @@ impl Render for Workspace {
             .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
             .children(self.resize_overlay(cx))
+            .children(self.context_menu(cx))
             .when(framed, |root| root.children(frame::resize_handles(window)))
     }
 }

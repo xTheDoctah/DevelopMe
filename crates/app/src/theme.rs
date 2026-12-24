@@ -106,6 +106,8 @@ impl Colors {
             TokenKind::Function => self.function,
             TokenKind::Constant => self.constant,
             TokenKind::Annotation => self.annotation,
+            TokenKind::Added => self.added,
+            TokenKind::Removed => self.error,
         }
     }
 

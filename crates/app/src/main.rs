@@ -3,13 +3,16 @@
 
 mod commands;
 mod console;
+mod context_menu;
 mod detect;
 mod docks;
 mod editor;
 mod editor_element;
 mod file_tree;
 mod frame;
+mod history_actions;
 mod icons;
+mod local_history;
 mod menu_bar;
 mod palette;
 mod panel_view;

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use host::{PluginHost, RegisterError};
 
 /// Aumenta a ogni modifica incompatibile di questo crate.
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -68,6 +68,8 @@ pub struct PanelRow {
     pub mark: Option<MarkKind>,
     /// Se presente la riga ha una casella, con questo valore iniziale.
     pub checked: Option<bool>,
+    /// Il file che rappresenta, per il menu del clic destro.
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +101,9 @@ pub struct Command {
     /// Per esempio `secondary-k`, dove `secondary` vale cmd su macOS e ctrl altrove.
     /// L'utente può cambiarla.
     pub default_keys: Option<String>,
+    /// Compare nel menu del clic destro di file e cartelle, se il plugin ha un testo
+    /// nella barra di stato. `path` è allora il file scelto, e `text` può essere vuoto.
+    pub for_files: bool,
 }
 
 /// Il documento al momento della chiamata. Gli offset sono in byte UTF-8.
@@ -151,6 +156,11 @@ pub enum Action {
     /// Apre un pannello e porta il cursore nel suo campo di testo.
     ShowPanel(String),
     ClearPanelInput(String),
+    /// Conserva i file nella cronologia locale, prima di un'azione che li cambierà.
+    RecordHistory {
+        paths: Vec<PathBuf>,
+        label: String,
+    },
     /// Rilegge dal disco i file aperti che non hanno modifiche.
     ReloadFiles,
     /// Esegue un programma in background, poi chiama `on_response` con

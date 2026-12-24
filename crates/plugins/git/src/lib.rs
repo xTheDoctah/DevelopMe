@@ -27,6 +27,15 @@ pub struct Git {
     generation: usize,
     repository: Option<Repository>,
     pending: Option<PendingCommit>,
+    rollback: Rollback,
+}
+
+/// I file da riportare all'ultimo commit, in attesa di conferma.
+#[derive(Default)]
+struct Rollback {
+    paths: Vec<String>,
+    /// Aggiunti e mai salvati in un commit: escono da git ma restano su disco.
+    added: Vec<String>,
 }
 
 /// Un commit in preparazione: prima vanno aggiunti i file nuovi scelti.
@@ -49,6 +58,7 @@ impl Plugin for Git {
             id: id.into(),
             title: title.into(),
             default_keys: keys.map(str::to_owned),
+            for_files: matches!(id, "diff" | "add" | "rollback"),
         };
         // La keymap di IntelliJ: Alt+0 e Alt+9, o Cmd su macOS.
         let modifier = if cfg!(target_os = "macos") {
@@ -78,6 +88,11 @@ impl Plugin for Git {
                 command("pull", "Aggiorna progetto (pull)", Some("secondary-t")),
                 command("diff", "Confronta file con l'ultimo commit", None),
                 command("add", "Aggiungi file a git", Some("secondary-alt-a")),
+                command(
+                    "rollback",
+                    "Annulla modifiche (rollback)…",
+                    Some("secondary-alt-z"),
+                ),
                 command("switch", "Cambia ramo…", None),
                 command("new-branch", "Nuovo ramo…", None),
             ],
@@ -112,7 +127,7 @@ impl Plugin for Git {
             .ok_or("questa cartella non è in un repository git")?;
         let status = &repository.status;
         // Lavorerebbero sul contenuto vecchio, o cambierebbero i file sotto l'editor.
-        if matches!(command, "pull" | "switch") {
+        if matches!(command, "pull" | "switch" | "rollback") {
             check_saved(document)?;
         }
         match command {
@@ -157,6 +172,19 @@ impl Plugin for Git {
                     &format!("added:{path}"),
                 )])
             }
+            "rollback" => {
+                let path = self.relative_path(document)?;
+                let inside = |file: &str| {
+                    path == "."
+                        || file == path
+                        || file
+                            .strip_prefix(&path)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                };
+                let chosen = status.files.iter().map(|file| file.path.clone());
+                let chosen: Vec<_> = chosen.filter(|file| inside(file)).collect();
+                self.ask_rollback(&chosen)
+            }
             "switch" => Ok(vec![self.git(
                 &[
                     "branch",
@@ -186,6 +214,9 @@ impl Plugin for Git {
                 },
             ) => {
                 check_saved(document)?;
+                if button == "rollback" {
+                    return self.ask_rollback(&checked);
+                }
                 self.commit(input, &checked, button == "commit-push")
             }
             ("history", PanelEvent::RowActivated(commit)) => {
@@ -290,7 +321,10 @@ impl Git {
             .strip_prefix(root)
             .map_err(|_| "il file è fuori dal repository".to_owned())?;
         let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
-        Ok(parts.join("/"))
+        Ok(match parts.is_empty() {
+            true => ".".into(),
+            false => parts.join("/"),
+        })
     }
 
     fn diff(&self, path: &str) -> Actions {
@@ -375,6 +409,75 @@ impl Git {
         Ok(vec![add.unwrap_or_else(|| self.run_pending_commit())])
     }
 
+    /// Prepara il rollback e chiede conferma. I file non tracciati restano dove sono.
+    fn ask_rollback(&mut self, chosen: &[String]) -> Actions {
+        let files = &self
+            .repository
+            .as_ref()
+            .ok_or("nessun repository git")?
+            .status
+            .files;
+        let files: Vec<_> = files
+            .iter()
+            .filter(|file| chosen.contains(&file.path))
+            .collect();
+        if files.iter().any(|file| file.kind == ChangeKind::Conflict) {
+            return Err("risolvi prima i conflitti".into());
+        }
+        let mut rollback = Rollback::default();
+        for file in &files {
+            match file.kind {
+                ChangeKind::Untracked => {}
+                ChangeKind::Added => rollback.added.push(file.path.clone()),
+                _ => {
+                    rollback.paths.push(file.path.clone());
+                    rollback.paths.extend(file.original.clone());
+                }
+            }
+        }
+        let title = match (rollback.paths.as_slice(), rollback.added.as_slice()) {
+            ([], []) if files.is_empty() => return Err("nessuna modifica da annullare".into()),
+            ([], []) => {
+                return Err("non è tracciato da git: non c'è una versione a cui tornare".into());
+            }
+            ([path], []) => format!("Riporta {path} all'ultimo commit"),
+            ([], [path]) => format!("Togli {path} da git, lasciandolo su disco"),
+            _ => {
+                let tracked = files
+                    .iter()
+                    .filter(|file| file.kind != ChangeKind::Untracked);
+                format!("Riporta {} file all'ultimo commit", tracked.count())
+            }
+        };
+        self.rollback = rollback;
+        Ok(vec![Action::Choose {
+            title: "Annullare le modifiche?".into(),
+            choices: vec![Choice {
+                value: String::new(),
+                title,
+                detail: "Invio conferma, Esc annulla".into(),
+            }],
+            callback: "rollback".into(),
+        }])
+    }
+
+    /// Prima i file tracciati, poi quelli aggiunti: due git insieme si bloccherebbero.
+    fn run_rollback(&mut self) -> Option<Action> {
+        let paths = std::mem::take(&mut self.rollback.paths);
+        let (command, paths): (&[&str], _) = if paths.is_empty() {
+            let added = std::mem::take(&mut self.rollback.added);
+            (&["rm", "--cached", "--force", "--quiet", "--"], added)
+        } else {
+            let restore = &["restore", "--source=HEAD", "--staged", "--worktree", "--"];
+            (restore, paths)
+        };
+        if paths.is_empty() {
+            return None;
+        }
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        Some(self.git_at_root(&[command, &paths].concat(), "rolled-back"))
+    }
+
     fn run_pending_commit(&self) -> Action {
         let root = self
             .repository
@@ -405,6 +508,19 @@ impl Git {
                 Action::ShowMessage("Push in corso…".into()),
                 self.push(),
             ]),
+            "rollback" => {
+                let root = match &self.repository {
+                    Some(repository) => repository.root.clone(),
+                    None => return Err("nessun repository git".into()),
+                };
+                let paths = self.rollback.paths.iter().map(|path| root.join(path));
+                let mut actions = vec![Action::RecordHistory {
+                    paths: paths.collect(),
+                    label: "Prima del rollback".into(),
+                }];
+                actions.extend(self.run_rollback());
+                Ok(actions)
+            }
             "switch" => Ok(vec![self.git(&["switch", text], "switched")]),
             "create-branch" => {
                 let name = text.trim();
@@ -447,6 +563,13 @@ impl Git {
                 .join(" · "));
         }
         let mut actions = match name {
+            "rolled-back" => match self.run_rollback() {
+                Some(next) => return Ok(vec![next]),
+                None => vec![
+                    Action::ReloadFiles,
+                    Action::ShowMessage("Modifiche annullate".into()),
+                ],
+            },
             "commit-prepared" => return Ok(vec![self.run_pending_commit()]),
             "committed" => {
                 let push = self.pending.take().is_some_and(|pending| pending.push);
@@ -535,7 +658,7 @@ impl Git {
         let mut actions = vec![
             Action::SetStatus(Some(repository.status.summary())),
             Action::SetFileMarks(marks),
-            commit_panel(&repository.status),
+            commit_panel(&repository.status, &repository.root),
         ];
         let head = repository.status.head.clone();
         if head != repository.history_head {
@@ -600,7 +723,7 @@ fn empty_panel(panel: &str) -> Action {
     }
 }
 
-fn commit_panel(status: &Status) -> Action {
+fn commit_panel(status: &Status, root: &Path) -> Action {
     let rows: Vec<_> = status
         .files
         .iter()
@@ -611,6 +734,7 @@ fn commit_panel(status: &Status) -> Action {
             mark: Some(file.kind.mark()),
             // I file nuovi vanno scelti a mano: potrebbero contenere segreti.
             checked: Some(file.kind != ChangeKind::Untracked),
+            file: Some(root.join(file.path.trim_end_matches('/'))),
         })
         .collect();
     let button = |value: &str, title: &str| PanelButton {
@@ -624,6 +748,7 @@ fn commit_panel(status: &Status) -> Action {
             false => vec![
                 button("commit", "Commit"),
                 button("commit-push", "Commit e push"),
+                button("rollback", "Rollback…"),
             ],
         },
         rows,
@@ -757,7 +882,7 @@ mod tests {
     #[test]
     fn new_files_start_unchecked() {
         let status = Status::parse("1 .M N... 1 1 1 a a a.rs\0? segreto.env\0");
-        let Action::SetPanel { content, .. } = commit_panel(&status) else {
+        let Action::SetPanel { content, .. } = commit_panel(&status, Path::new("/p")) else {
             panic!();
         };
         let checked: Vec<_> = content.rows.iter().map(|row| row.checked).collect();
@@ -791,6 +916,45 @@ mod tests {
         );
         let actions = press_commit(&mut git, "x", &["a.rs", "dopo.rs"]).unwrap();
         assert_eq!(process(&actions).arguments, ["commit", "--file=-", "--all"]);
+    }
+
+    #[test]
+    fn rollback_asks_keeps_history_and_spares_new_files() {
+        let status = "1 .M N... 1 1 1 a a src/a.rs\0\
+                      1 A. N... 1 1 1 a a src/aggiunto.rs\0\
+                      2 R. N... 1 1 1 a a R100 src/dopo.rs\0prima.rs\0\
+                      1 .M N... 1 1 1 a a srcs.rs\0\
+                      ? src/nuovo.rs\0";
+        let mut git = opened(status);
+        let at = |path: &str| DocumentSnapshot {
+            path: Some(path.into()),
+            ..document("/p/src")
+        };
+        assert!(git.run_command("rollback", &at("/p/src/nuovo.rs")).is_err());
+        assert!(git.run_command("rollback", &at("/p/altro.rs")).is_err());
+
+        let asked = git.run_command("rollback", &at("/p/src")).unwrap();
+        assert!(matches!(&asked[..], [Action::Choose { callback, .. }] if callback == "rollback"));
+        let actions = git.answered("rollback", "").unwrap();
+        assert!(matches!(&actions[0], Action::RecordHistory { paths, .. } if paths.len() == 3));
+        assert_eq!(
+            process(&actions).arguments[5..],
+            ["src/a.rs", "src/dopo.rs", "prima.rs"]
+        );
+        let actions = finish(&mut git, &actions, "");
+        assert_eq!(
+            process(&actions).arguments,
+            [
+                "rm",
+                "--cached",
+                "--force",
+                "--quiet",
+                "--",
+                "src/aggiunto.rs"
+            ]
+        );
+        let actions = finish(&mut git, &actions, "");
+        assert!(actions.contains(&Action::ReloadFiles));
     }
 
     #[test]

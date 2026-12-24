@@ -859,3 +859,183 @@ fn plugins_can_edit_before_saving(cx: &mut TestAppContext) {
     press("file.save-all", cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "bx\na\n");
 }
+
+fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
+    let position = cx.debug_bounds(selector).unwrap().center();
+    cx.simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::default());
+}
+
+#[gpui::test]
+fn context_menu_manages_files(cx: &mut TestAppContext) {
+    let project = temporary();
+    let root = project.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("a.rs"), "let a;").unwrap();
+    fs::write(root.join("b.rs"), "").unwrap();
+    let config = temporary();
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    let message = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.message_text())
+    };
+
+    // Crea, anche in sottocartelle, e apre. Fuori dalla cartella no.
+    right_click("tree-src", cx);
+    click("item-new-file", cx);
+    cx.simulate_input("x/nuovo.rs");
+    cx.simulate_keystrokes("enter");
+    assert!(root.join("src/x/nuovo.rs").is_file());
+    assert!(cx.debug_bounds("tree-nuovo.rs").is_some());
+    right_click("tree-src", cx);
+    click("item-new-file", cx);
+    cx.simulate_input("../fuori.rs");
+    cx.simulate_keystrokes("enter");
+    assert!(!root.join("fuori.rs").exists());
+    assert!(message(cx).unwrap().contains("non valido"));
+
+    // Rinomina: l'estensione resta e la scheda aperta segue il file.
+    click("tree-a.rs", cx);
+    right_click("tree-a.rs", cx);
+    click("item-rename", cx);
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("enter");
+    assert!(message(cx).unwrap().contains("esiste già"));
+    assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "");
+    right_click("tree-a.rs", cx);
+    click("item-rename", cx);
+    cx.simulate_input("c");
+    cx.simulate_keystrokes("enter");
+    assert!(!root.join("a.rs").exists());
+    cx.simulate_input("x");
+    press("file.save-all", cx);
+    assert_eq!(fs::read_to_string(root.join("c.rs")).unwrap(), "xlet a;");
+    assert!(!root.join("a.rs").exists());
+
+    // Elimina solo dopo la conferma, e chiude la scheda.
+    let open_tabs = tabs(&workspace, cx);
+    for (answer, exists) in [("Annulla", true), ("Elimina", false)] {
+        right_click("tree-c.rs", cx);
+        click("item-delete", cx);
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        assert_eq!(root.join("c.rs").exists(), exists);
+    }
+    assert_eq!(tabs(&workspace, cx), open_tabs - 1);
+}
+
+#[gpui::test]
+fn context_menu_in_editor_and_tabs(cx: &mut TestAppContext) {
+    let project = temporary();
+    fs::write(project.path().join("a.rs"), "ciao").unwrap();
+    fs::write(project.path().join("b.rs"), "").unwrap();
+    let config = temporary();
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    click("tree-b.rs", cx);
+    click("tree-a.rs", cx);
+    assert_eq!(tabs(&workspace, cx), 2);
+
+    press("edit.select-all", cx);
+    let first = workspace.read_with(cx, |workspace, cx| {
+        let editor = workspace.editor().read(cx);
+        let layout = editor.layout.as_ref().unwrap();
+        layout.position_of(1, &editor.document).unwrap()
+    });
+    let inside = first + point(px(1.), px(5.));
+    cx.simulate_mouse_down(inside, gpui::MouseButton::Right, Modifiers::default());
+    click("item-edit.cut", cx);
+    assert_eq!(text(&workspace, cx), "");
+
+    // Esc chiude il menu e basta.
+    right_click("tab-1", cx);
+    assert!(cx.debug_bounds("item-close-others").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.context_menu.is_none()));
+
+    right_click("tab-1", cx);
+    click("item-close-others", cx);
+    cx.run_until_parked();
+    assert_eq!(tabs(&workspace, cx), 1);
+}
+
+#[gpui::test]
+fn rollback_from_the_tree_can_be_undone_with_local_history(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = temporary();
+    let root = project.path();
+    git(root, &["init", "--quiet", "--initial-branch=main"]);
+    for (key, value) in [
+        ("user.name", "Prova"),
+        ("user.email", "prova@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+        ("core.hooksPath", "nessuno"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+    fs::write(root.join("a.txt"), "uno\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "--message=primo"]);
+    // Cambiato senza passare dall'editor: la cronologia non lo ha ancora visto.
+    fs::write(root.join("a.txt"), "lavoro\n").unwrap();
+    fs::write(root.join("aggiunto.txt"), "x\n").unwrap();
+    git(root, &["add", "aggiunto.txt"]);
+
+    let config = temporary();
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    let modified = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let status = workspace.status_of("git");
+            status.is_some_and(|status| status.contains("2 file"))
+        })
+    };
+    wait_until(cx, modified);
+    right_click("tree-a.txt", cx);
+    click("item-git.rollback", cx);
+    cx.simulate_keystrokes("enter");
+    let read = || fs::read_to_string(root.join("a.txt")).unwrap();
+    wait_until(cx, |_| read() == "uno\n");
+
+    // Un file aggiunto esce da git ma resta su disco.
+    wait_until(cx, |cx| !modified(cx));
+    right_click("tree-aggiunto.txt", cx);
+    click("item-git.rollback", cx);
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |_| {
+        git(root, &["status", "--porcelain"]).trim() == "?? aggiunto.txt"
+    });
+    assert!(root.join("aggiunto.txt").exists());
+
+    // La versione persa si ripristina dalla cronologia locale.
+    right_click("tree-a.txt", cx);
+    click("item-local-history", cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(read(), "lavoro\n");
+}
+
+#[gpui::test]
+fn deleted_files_come_back_from_local_history(cx: &mut TestAppContext) {
+    let project = temporary();
+    let root = project.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.txt"), "importante").unwrap();
+    let config = temporary();
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    right_click("tree-src", cx);
+    click("item-delete", cx);
+    cx.simulate_prompt_answer("Elimina");
+    cx.run_until_parked();
+    assert!(!root.join("src").exists());
+
+    right_click("tree", cx);
+    click("item-recover-deleted", cx);
+    // Il file, la versione, poi "Ripristina".
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let read = fs::read_to_string(root.join("src/a.txt")).unwrap();
+    assert_eq!(read, "importante");
+    assert_eq!(text(&workspace, cx), "importante");
+}

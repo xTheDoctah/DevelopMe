@@ -29,6 +29,7 @@ impl Plugin for Fake {
                     id: (*id).into(),
                     title: (*id).into(),
                     default_keys: None,
+                    for_files: false,
                 })
                 .collect(),
         }

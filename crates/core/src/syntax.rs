@@ -19,6 +19,9 @@ pub enum TokenKind {
     Constant,
     /// Annotazioni, attributi e decoratori.
     Annotation,
+    /// Righe di un confronto.
+    Added,
+    Removed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +63,7 @@ enum Family {
     Sql,
     Markup,
     Markdown,
+    Diff,
 }
 
 #[derive(Debug)]
@@ -357,6 +361,14 @@ const LANGUAGES: &[Language] = &[
         block_comment: None,
         strings: &[],
     },
+    Language {
+        family: Family::Diff,
+        extensions: &["diff", "patch"],
+        keywords: "",
+        line_comments: &[],
+        block_comment: None,
+        strings: &[],
+    },
 ];
 
 /// Parole dopo le quali un nome con la parentesi è una dichiarazione.
@@ -395,6 +407,7 @@ impl Language {
         };
         let state = match self.family {
             Family::Markdown => lexer.markdown(state),
+            Family::Diff => lexer.diff(),
             _ => lexer.code(state),
         };
         (lexer.tokens, state)
@@ -952,6 +965,24 @@ impl<'a> Lexer<'a> {
         State::Normal
     }
 
+    fn diff(&mut self) -> State {
+        let starts = |prefixes: &[&str]| prefixes.iter().any(|start| self.line.starts_with(start));
+        let kind = if starts(&["+++ ", "--- ", "diff ", "index "]) {
+            TokenKind::Comment
+        } else if starts(&["@@"]) {
+            TokenKind::Function
+        } else if starts(&["+"]) {
+            TokenKind::Added
+        } else if starts(&["-"]) {
+            TokenKind::Removed
+        } else {
+            return State::Normal;
+        };
+        self.at = self.line.len();
+        self.push(0, kind);
+        State::Normal
+    }
+
     fn markdown(&mut self, state: State) -> State {
         let trimmed = self.line.trim_start();
         let indent = self.line.len() - trimmed.len();
@@ -1194,6 +1225,21 @@ mod tests {
                 ("```", String),
                 ("# x", String),
                 ("```", String),
+            ],
+        );
+    }
+
+    #[test]
+    fn diffs_color_whole_lines() {
+        check(
+            "a.diff",
+            "--- a\n+++ b\n@@ -1 +1 @@\n x\n-let a\n+let b",
+            &[
+                ("--- a", Comment),
+                ("+++ b", Comment),
+                ("@@ -1 +1 @@", Function),
+                ("-let a", Removed),
+                ("+let b", Added),
             ],
         );
     }

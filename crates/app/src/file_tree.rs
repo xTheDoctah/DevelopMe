@@ -9,7 +9,8 @@ use std::{
 
 use developme_plugin_api::{FileMark, MarkKind};
 use gpui::{
-    Context, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list,
+    Context, EventEmitter, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::{
@@ -27,6 +28,12 @@ struct Entry {
 pub enum FileTreeEvent {
     Open(PathBuf),
     Failed(String),
+    /// Clic destro su un file, una cartella o, nel vuoto, sulla radice.
+    Menu {
+        path: PathBuf,
+        is_directory: bool,
+        position: Point<Pixels>,
+    },
 }
 
 pub struct FileTree {
@@ -95,6 +102,26 @@ impl FileTree {
             ))),
         }
         cx.notify();
+    }
+
+    /// Apre le cartelle che contengono `path`.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let parents = path.ancestors().skip(1);
+        let parents =
+            parents.take_while(|parent| *parent != self.root && parent.starts_with(&self.root));
+        self.expanded.extend(parents.map(Path::to_owned));
+        self.refresh(cx);
+    }
+
+    /// Una cartella rinominata resta aperta.
+    pub fn renamed(&mut self, from: &Path, to: &Path) {
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .map(|path| match path.strip_prefix(from) {
+                Ok(rest) => to.join(rest).components().collect(),
+                Err(_) => path,
+            })
+            .collect();
     }
 
     fn click(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -192,6 +219,17 @@ impl Render for FileTree {
             .flex()
             .flex_col()
             .size_full()
+            .debug_selector(|| "tree".into())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.emit(FileTreeEvent::Menu {
+                        path: this.root.clone(),
+                        is_directory: true,
+                        position: event.position,
+                    })
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -248,6 +286,20 @@ impl Render for FileTree {
                                     .cursor_pointer()
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.click(index, cx)),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            let Some(entry) = this.entries.get(index) else {
+                                                return;
+                                            };
+                                            cx.stop_propagation();
+                                            cx.emit(FileTreeEvent::Menu {
+                                                path: entry.path.clone(),
+                                                is_directory: entry.is_directory,
+                                                position: event.position,
+                                            });
+                                        }),
                                     )
                                     .child(
                                         div()

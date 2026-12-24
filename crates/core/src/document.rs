@@ -206,7 +206,8 @@ impl Document {
 
     /// Le parti da colorare delle righe richieste, secondo il tipo di file.
     pub fn highlight(&self, lines: Range<usize>) -> Vec<Vec<Token>> {
-        let language = self.path.as_deref().and_then(Language::of);
+        let title = self.title.as_deref().map(Path::new);
+        let language = self.path.as_deref().or(title).and_then(Language::of);
         let Some(language) = language.filter(|_| self.len() <= HIGHLIGHT_LIMIT) else {
             return vec![Vec::new(); lines.len()];
         };
@@ -294,6 +295,16 @@ impl Document {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Il file aperto ha cambiato nome o cartella, con lo stesso contenuto.
+    pub fn moved_to(&mut self, path: &Path) {
+        self.path = Some(path.to_owned());
+        self.syntax.get_mut().clear();
     }
 
     pub fn line_ending(&self) -> LineEnding {

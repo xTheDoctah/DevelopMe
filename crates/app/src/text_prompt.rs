@@ -1,5 +1,6 @@
 //! Richiesta di un testo, per esempio un messaggio di commit.
 
+use developme_core::Selection;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     SharedString, Window, div, prelude::*, px, relative,
@@ -27,8 +28,17 @@ pub struct TextPrompt {
 impl EventEmitter<TextPromptEvent> for TextPrompt {}
 
 impl TextPrompt {
-    pub fn new(title: String, multiline: bool, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| Editor::field("", cx));
+    pub fn new(title: String, multiline: bool, text: &str, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::field(text, cx);
+            // Di un nome si riscrive di solito la parte prima dell'estensione.
+            let stem = text.rfind('.').filter(|dot| *dot > 0).unwrap_or(text.len());
+            editor.document.set_selection(Selection {
+                anchor: 0,
+                head: stem,
+            });
+            editor
+        });
         Self {
             title: title.into(),
             multiline,
