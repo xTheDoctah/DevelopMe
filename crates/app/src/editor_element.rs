@@ -136,8 +136,9 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
+        let colors = theme::colors(cx);
         self.editor
-            .update(cx, |editor, _| prepaint(editor, bounds, window))
+            .update(cx, |editor, _| prepaint(editor, bounds, colors, window))
     }
 
     fn paint(
@@ -208,7 +209,12 @@ impl Element for EditorElement {
     }
 }
 
-fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) -> Prepaint {
+fn prepaint(
+    editor: &mut Editor,
+    bounds: Bounds<Pixels>,
+    colors: theme::Colors,
+    window: &mut Window,
+) -> Prepaint {
     let line_height = px(theme::LINE_HEIGHT);
     let style = window.text_style();
     let font_size = px(theme::FONT_SIZE);
@@ -255,7 +261,7 @@ fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) ->
     let document = &editor.document;
     let line_count = document.line_count();
     let digits = line_count.to_string().len().max(3);
-    let gutter = shape("0".repeat(digits), theme::muted(), None).width() + GUTTER_PADDING * 2.;
+    let gutter = shape("0".repeat(digits), colors.muted, None).width() + GUTTER_PADDING * 2.;
     let text_bounds = Bounds::from_corners(
         point((bounds.left() + gutter).min(bounds.right()), bounds.top()),
         bounds.bottom_right(),
@@ -284,7 +290,7 @@ fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) ->
                     .then(|| display.to_display(from - start)..display.to_display(to - start))
             });
             VisibleLine {
-                shaped: shape(display.text.clone(), theme::text(), marked),
+                shaped: shape(display.text.clone(), colors.text, marked),
                 display,
             }
         })
@@ -354,7 +360,7 @@ fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) ->
                         point(text_left + from, layout.row_top(row)),
                         size(to - from, line_height),
                     ),
-                    theme::selection(),
+                    colors.selection,
                 ));
             }
         }
@@ -366,7 +372,7 @@ fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) ->
                 point(text_left + x, layout.row_top(cursor_row)),
                 size(CURSOR_WIDTH, line_height),
             ),
-            theme::accent(),
+            colors.accent,
         )
     });
     let current_line = (range.is_empty() && cursor_x.is_some()).then(|| {
@@ -375,15 +381,15 @@ fn prepaint(editor: &mut Editor, bounds: Bounds<Pixels>, window: &mut Window) ->
                 point(bounds.left(), layout.row_top(cursor_row)),
                 size(bounds.size.width, line_height),
             ),
-            theme::current_line(),
+            colors.current_line,
         )
     });
     let numbers = (first_line..last_line)
         .map(|row| {
             let color = if row == cursor_row {
-                theme::text()
+                colors.text
             } else {
-                theme::muted()
+                colors.muted
             };
             shape((row + 1).to_string(), color, None)
         })

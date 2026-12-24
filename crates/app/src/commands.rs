@@ -1,16 +1,59 @@
-//! Azioni, scorciatoie e menu.
+//! Registro dei comandi: da qui nascono palette, menu e scorciatoie.
+//!
+//! Le scorciatoie predefinite seguono la keymap di IntelliJ IDEA.
 
 use developme_core::Movement;
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, actions};
+use developme_plugin_api::PluginHost;
+use gpui::{
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem,
+    OperatingSystem, actions,
+};
+
+use crate::settings::Settings;
 
 actions!(
     editor,
     [
-        Backspace, Delete, DeleteWord, Newline, Indent, Outdent, SelectAll, Cut, Copy, Paste, Undo,
-        Redo
+        Backspace,
+        Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
+        Newline,
+        NewlineBelow,
+        Indent,
+        Outdent,
+        SelectAll,
+        Cut,
+        Copy,
+        Paste,
+        Undo,
+        Redo,
+        DuplicateLine,
+        DeleteLine,
+        MoveLineUp,
+        MoveLineDown
     ]
 );
-actions!(workspace, [New, Open, Save, SaveAs, CommandPalette, Quit]);
+actions!(
+    workspace,
+    [
+        New,
+        Open,
+        OpenFolder,
+        CloseFolder,
+        Save,
+        SaveAs,
+        SaveAll,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        ToggleSidebar,
+        CommandPalette,
+        SearchEverywhere,
+        OpenSettings,
+        Quit
+    ]
+);
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = editor, no_json)]
@@ -26,22 +69,287 @@ pub struct MovePage {
     pub extend: bool,
 }
 
-/// `secondary` vale cmd su macOS e ctrl altrove.
-fn bind(keys: &str, action: impl Action, context: Option<&str>, cx: &mut App) {
-    let context = context.map(|context| {
-        KeyBindingContextPredicate::parse(context)
-            .expect("contesto valido")
-            .into()
-    });
-    let binding = KeyBinding::load(keys, Box::new(action), context, false, None, cx)
-        .expect("scorciatoia valida");
-    cx.bind_keys([binding]);
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct RunPluginCommand {
+    pub plugin: String,
+    pub command: String,
 }
 
-pub fn init(cx: &mut App) {
-    const EDITOR: Option<&str> = Some("Editor");
-    let mac = cfg!(target_os = "macos");
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenFile {
+    pub path: std::path::PathBuf,
+}
 
+const EDITOR: Option<&str> = Some("Editor");
+
+pub struct Command {
+    /// Identificatore usato in `settings.json`.
+    pub id: String,
+    pub title: String,
+    pub group: String,
+    default_keys: Option<&'static str>,
+    context: Option<&'static str>,
+    pub action: Box<dyn Action>,
+}
+
+struct Registry(Vec<Command>);
+
+impl Global for Registry {}
+
+pub fn all(cx: &App) -> &[Command] {
+    &cx.global::<Registry>().0
+}
+
+fn builtin() -> Vec<Command> {
+    let mac = cfg!(target_os = "macos");
+    let mut commands = Vec::new();
+    let mut add = |id: &str,
+                   title: &str,
+                   group: &str,
+                   keys: Option<&'static str>,
+                   mac_keys: Option<&'static str>,
+                   action: Box<dyn Action>| {
+        commands.push(Command {
+            id: id.into(),
+            title: title.into(),
+            group: group.into(),
+            default_keys: if mac { mac_keys } else { keys },
+            context: if group == "Modifica" { EDITOR } else { None },
+            action,
+        });
+    };
+    let both = |keys: &'static str| (Some(keys), Some(keys));
+
+    add(
+        "file.new",
+        "Nuovo file",
+        "File",
+        Some("alt-insert"),
+        Some("cmd-n"),
+        Box::new(New),
+    );
+    add(
+        "file.open",
+        "Apri file…",
+        "File",
+        Some("ctrl-o"),
+        Some("cmd-o"),
+        Box::new(Open),
+    );
+    add(
+        "file.open-folder",
+        "Apri cartella…",
+        "File",
+        None,
+        None,
+        Box::new(OpenFolder),
+    );
+    add(
+        "file.close-folder",
+        "Chiudi cartella",
+        "File",
+        None,
+        None,
+        Box::new(CloseFolder),
+    );
+    add("file.save", "Salva", "File", None, None, Box::new(Save));
+    add(
+        "file.save-as",
+        "Salva con nome…",
+        "File",
+        None,
+        None,
+        Box::new(SaveAs),
+    );
+    add(
+        "file.save-all",
+        "Salva tutto",
+        "File",
+        Some("ctrl-s"),
+        Some("cmd-s"),
+        Box::new(SaveAll),
+    );
+    add(
+        "file.close",
+        "Chiudi scheda",
+        "File",
+        Some("ctrl-f4"),
+        Some("cmd-w"),
+        Box::new(CloseTab),
+    );
+    add(
+        "app.settings",
+        "Impostazioni…",
+        "File",
+        Some("ctrl-alt-s"),
+        Some("cmd-,"),
+        Box::new(OpenSettings),
+    );
+    add(
+        "app.quit",
+        "Esci",
+        "File",
+        None,
+        Some("cmd-q"),
+        Box::new(Quit),
+    );
+
+    add(
+        "edit.undo",
+        "Annulla",
+        "Modifica",
+        Some("ctrl-z"),
+        Some("cmd-z"),
+        Box::new(Undo),
+    );
+    add(
+        "edit.redo",
+        "Ripeti",
+        "Modifica",
+        Some("ctrl-shift-z"),
+        Some("cmd-shift-z"),
+        Box::new(Redo),
+    );
+    add(
+        "edit.cut",
+        "Taglia",
+        "Modifica",
+        Some("ctrl-x"),
+        Some("cmd-x"),
+        Box::new(Cut),
+    );
+    add(
+        "edit.copy",
+        "Copia",
+        "Modifica",
+        Some("ctrl-c"),
+        Some("cmd-c"),
+        Box::new(Copy),
+    );
+    add(
+        "edit.paste",
+        "Incolla",
+        "Modifica",
+        Some("ctrl-v"),
+        Some("cmd-v"),
+        Box::new(Paste),
+    );
+    add(
+        "edit.select-all",
+        "Seleziona tutto",
+        "Modifica",
+        Some("ctrl-a"),
+        Some("cmd-a"),
+        Box::new(SelectAll),
+    );
+    add(
+        "edit.duplicate",
+        "Duplica riga o selezione",
+        "Modifica",
+        Some("ctrl-d"),
+        Some("cmd-d"),
+        Box::new(DuplicateLine),
+    );
+    add(
+        "edit.delete-line",
+        "Elimina riga",
+        "Modifica",
+        Some("ctrl-y"),
+        Some("cmd-backspace"),
+        Box::new(DeleteLine),
+    );
+    let (keys, mac_keys) = both("alt-shift-up");
+    add(
+        "edit.move-up",
+        "Sposta riga su",
+        "Modifica",
+        keys,
+        mac_keys,
+        Box::new(MoveLineUp),
+    );
+    let (keys, mac_keys) = both("alt-shift-down");
+    add(
+        "edit.move-down",
+        "Sposta riga giù",
+        "Modifica",
+        keys,
+        mac_keys,
+        Box::new(MoveLineDown),
+    );
+    let (keys, mac_keys) = both("shift-enter");
+    add(
+        "edit.newline-below",
+        "Nuova riga sotto",
+        "Modifica",
+        keys,
+        mac_keys,
+        Box::new(NewlineBelow),
+    );
+    add(
+        "edit.delete-word-left",
+        "Elimina parola a sinistra",
+        "Modifica",
+        Some("ctrl-backspace"),
+        Some("alt-backspace"),
+        Box::new(DeleteWordLeft),
+    );
+    add(
+        "edit.delete-word-right",
+        "Elimina parola a destra",
+        "Modifica",
+        Some("ctrl-delete"),
+        Some("alt-delete"),
+        Box::new(DeleteWordRight),
+    );
+
+    let (keys, mac_keys) = both("shift shift");
+    add(
+        "view.search-everywhere",
+        "Cerca ovunque…",
+        "Vista",
+        keys,
+        mac_keys,
+        Box::new(SearchEverywhere),
+    );
+    add(
+        "view.palette",
+        "Trova azione…",
+        "Vista",
+        Some("ctrl-shift-a"),
+        Some("cmd-shift-a"),
+        Box::new(CommandPalette),
+    );
+    add(
+        "view.sidebar",
+        "Mostra o nascondi progetto",
+        "Vista",
+        Some("alt-1"),
+        Some("cmd-1"),
+        Box::new(ToggleSidebar),
+    );
+    add(
+        "view.next-tab",
+        "Scheda successiva",
+        "Vista",
+        Some("alt-right"),
+        Some("cmd-shift-]"),
+        Box::new(NextTab),
+    );
+    add(
+        "view.previous-tab",
+        "Scheda precedente",
+        "Vista",
+        Some("alt-left"),
+        Some("cmd-shift-["),
+        Box::new(PreviousTab),
+    );
+    commands
+}
+
+/// Tasti di base della scrittura, che non si possono riassegnare.
+fn fixed() -> Vec<(String, Box<dyn Action>)> {
     let mut movements = vec![
         ("left", Movement::Left),
         ("right", Movement::Right),
@@ -50,113 +358,327 @@ pub fn init(cx: &mut App) {
         ("home", Movement::LineStart),
         ("end", Movement::LineEnd),
     ];
-    if mac {
-        movements.extend([
+    movements.extend(if cfg!(target_os = "macos") {
+        vec![
             ("alt-left", Movement::WordLeft),
             ("alt-right", Movement::WordRight),
             ("cmd-up", Movement::DocumentStart),
             ("cmd-down", Movement::DocumentEnd),
             ("cmd-left", Movement::LineStart),
             ("cmd-right", Movement::LineEnd),
-        ]);
+        ]
     } else {
-        movements.extend([
+        vec![
             ("ctrl-left", Movement::WordLeft),
             ("ctrl-right", Movement::WordRight),
             ("ctrl-home", Movement::DocumentStart),
             ("ctrl-end", Movement::DocumentEnd),
-        ]);
-    }
+        ]
+    });
+    let mut bindings: Vec<(String, Box<dyn Action>)> = vec![
+        ("backspace".into(), Box::new(Backspace)),
+        ("shift-backspace".into(), Box::new(Backspace)),
+        ("delete".into(), Box::new(Delete)),
+        ("enter".into(), Box::new(Newline)),
+        ("tab".into(), Box::new(Indent)),
+        ("shift-tab".into(), Box::new(Outdent)),
+    ];
     for (keys, movement) in movements {
-        bind(
-            keys,
-            Move {
+        bindings.push((
+            keys.into(),
+            Box::new(Move {
                 movement,
                 extend: false,
-            },
-            EDITOR,
-            cx,
-        );
-        bind(
-            &format!("shift-{keys}"),
-            Move {
+            }),
+        ));
+        bindings.push((
+            format!("shift-{keys}"),
+            Box::new(Move {
                 movement,
                 extend: true,
-            },
-            EDITOR,
-            cx,
-        );
+            }),
+        ));
     }
     for (keys, down) in [("pageup", false), ("pagedown", true)] {
-        bind(
-            keys,
-            MovePage {
+        bindings.push((
+            keys.into(),
+            Box::new(MovePage {
                 down,
                 extend: false,
+            }),
+        ));
+        bindings.push((
+            format!("shift-{keys}"),
+            Box::new(MovePage { down, extend: true }),
+        ));
+    }
+    bindings
+}
+
+/// Richiede che [`Settings`] sia già caricato.
+pub fn init(plugins: &PluginHost, cx: &mut App) {
+    let mut commands = builtin();
+    commands.extend(plugins.commands().map(|(manifest, command)| Command {
+        id: format!("plugin.{}.{}", manifest.id, command.id),
+        title: command.title.clone(),
+        group: manifest.name.clone(),
+        default_keys: None,
+        context: EDITOR,
+        action: Box::new(RunPluginCommand {
+            plugin: manifest.id.clone(),
+            command: command.id.clone(),
+        }),
+    }));
+    cx.set_global(Registry(commands));
+    apply(cx);
+}
+
+/// Riregistra scorciatoie e menu dopo un cambio delle preferenze.
+fn apply(cx: &mut App) {
+    let mut bindings = Vec::new();
+    let mut problems = Vec::new();
+    for (keys, action) in fixed() {
+        bindings.push(binding(&keys, action, EDITOR, cx).expect("scorciatoia fissa valida"));
+    }
+    for command in all(cx) {
+        if let Some(keys) = keys_of(command, cx) {
+            match binding(&keys, command.action.boxed_clone(), command.context, cx) {
+                Ok(binding) => bindings.push(binding),
+                Err(error) => problems.push(format!("{}: {error}", command.title)),
+            }
+        }
+    }
+    cx.clear_key_bindings();
+    cx.bind_keys(bindings);
+    cx.global_mut::<Settings>().problems.extend(problems);
+
+    let menus: Vec<_> = menus(cx)
+        .into_iter()
+        .map(|(title, commands)| {
+            Menu::new(title).items(commands.into_iter().map(|command| match command {
+                None => MenuItem::separator(),
+                Some(command) => MenuItem::Action {
+                    name: command.title.clone().into(),
+                    action: command.action.boxed_clone(),
+                    os_action: None,
+                    checked: false,
+                    disabled: false,
+                },
+            }))
+        })
+        .collect();
+    cx.set_menus(menus);
+}
+
+fn binding(
+    keys: &str,
+    action: Box<dyn Action>,
+    context: Option<&str>,
+    cx: &App,
+) -> Result<KeyBinding, String> {
+    let context = context.map(|context| {
+        KeyBindingContextPredicate::parse(context)
+            .expect("contesto valido")
+            .into()
+    });
+    KeyBinding::load(keys, action, context, false, None, cx)
+        .map_err(|_| format!("scorciatoia non valida «{keys}»"))
+}
+
+/// Titolo e voci di ogni menu; `None` è un separatore.
+pub fn menus(cx: &App) -> Vec<(&'static str, Vec<Option<&Command>>)> {
+    const LAYOUT: [(&str, &[&str]); 3] = [
+        (
+            "File",
+            &[
+                "file.new",
+                "file.open",
+                "file.open-folder",
+                "-",
+                "file.save",
+                "file.save-as",
+                "file.save-all",
+                "-",
+                "file.close",
+                "file.close-folder",
+                "-",
+                "app.settings",
+                "-",
+                "app.quit",
+            ],
+        ),
+        (
+            "Modifica",
+            &[
+                "edit.undo",
+                "edit.redo",
+                "-",
+                "edit.cut",
+                "edit.copy",
+                "edit.paste",
+                "edit.select-all",
+                "-",
+                "edit.duplicate",
+                "edit.delete-line",
+                "edit.move-up",
+                "edit.move-down",
+            ],
+        ),
+        (
+            "Vista",
+            &[
+                "view.search-everywhere",
+                "view.palette",
+                "-",
+                "view.sidebar",
+                "view.next-tab",
+                "view.previous-tab",
+            ],
+        ),
+    ];
+    let commands = all(cx);
+    let mut menus: Vec<_> = LAYOUT
+        .into_iter()
+        .map(|(title, ids)| {
+            let items = ids
+                .iter()
+                .map(|id| match *id {
+                    "-" => None,
+                    id => Some(commands.iter().find(|command| command.id == id).expect(id)),
+                })
+                .collect();
+            (title, items)
+        })
+        .collect();
+    let plugins: Vec<_> = commands
+        .iter()
+        .filter(|command| command.id.starts_with("plugin."))
+        .map(Some)
+        .collect();
+    if !plugins.is_empty() {
+        menus.push(("Strumenti", plugins));
+    }
+    menus
+}
+
+/// La scorciatoia in vigore per un comando.
+pub fn keys_of(command: &Command, cx: &App) -> Option<String> {
+    match cx.global::<Settings>().keybinding(&command.id) {
+        Some(keys) => keys.map(str::to_owned),
+        None => command.default_keys.map(str::to_owned),
+    }
+}
+
+/// La scorciatoia in vigore, da mostrare all'utente.
+pub fn shortcut(command: &Command, cx: &App) -> Option<String> {
+    keys_of(command, cx).map(|keys| label(&keys, cx.platform_info().os))
+}
+
+pub fn rebind(id: &str, keystroke: &Keystroke, cx: &mut App) -> Result<(), String> {
+    let modifiers = keystroke.modifiers;
+    let function_key = keystroke
+        .key
+        .strip_prefix('f')
+        .is_some_and(|number| number.parse::<u8>().is_ok());
+    if !(modifiers.control || modifiers.alt || modifiers.platform || function_key) {
+        return Err("usa almeno ctrl, alt o cmd, oppure un tasto funzione".into());
+    }
+    let keys = keystroke.unparse(cx.platform_info().os);
+    check_free(id, &keys, cx)?;
+    cx.global_mut::<Settings>().set_keybinding(id, Some(keys))?;
+    apply(cx);
+    Ok(())
+}
+
+pub fn unbind(id: &str, cx: &mut App) -> Result<(), String> {
+    cx.global_mut::<Settings>().set_keybinding(id, None)?;
+    apply(cx);
+    Ok(())
+}
+
+pub fn reset(id: &str, cx: &mut App) -> Result<(), String> {
+    let default = all(cx)
+        .iter()
+        .find(|command| command.id == id)
+        .and_then(|c| c.default_keys);
+    if let Some(keys) = default {
+        check_free(id, keys, cx)?;
+    }
+    cx.global_mut::<Settings>().reset_keybinding(id)?;
+    apply(cx);
+    Ok(())
+}
+
+/// Errore se `keys` appartiene a un comando diverso da `id`.
+fn check_free(id: &str, keys: &str, cx: &App) -> Result<(), String> {
+    let os = cx.platform_info().os;
+    let parse = |keys: &str| {
+        keys.split_whitespace()
+            .map(|keys| {
+                let keystroke = Keystroke::parse_with_os(keys, os).ok()?;
+                Some((keystroke.modifiers, keystroke.key))
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let wanted = parse(keys).ok_or_else(|| format!("scorciatoia non valida «{keys}»"))?;
+    let taken_by = |other: &str| parse(other).as_ref() == Some(&wanted);
+    if fixed().iter().any(|(other, _)| taken_by(other)) {
+        return Err(format!(
+            "{} serve a scrivere e a spostarsi nel testo",
+            label(keys, os)
+        ));
+    }
+    let owner = all(cx).iter().find(|command| {
+        command.id != id && keys_of(command, cx).is_some_and(|keys| taken_by(&keys))
+    });
+    match owner {
+        Some(command) => Err(format!("{} è già di «{}»", label(keys, os), command.title)),
+        None => Ok(()),
+    }
+}
+
+/// Per esempio `ctrl-shift-a` diventa `Ctrl+Shift+A`, e `shift shift` diventa `Shift Shift`.
+fn label(keys: &str, os: OperatingSystem) -> String {
+    let labels: Vec<_> = keys
+        .split_whitespace()
+        .map(|keys| keystroke_label(keys, os))
+        .collect();
+    labels.join(" ")
+}
+
+fn keystroke_label(keys: &str, os: OperatingSystem) -> String {
+    let Ok(Keystroke { modifiers, key, .. }) = Keystroke::parse_with_os(keys, os) else {
+        return keys.to_owned();
+    };
+    let mut parts = Vec::new();
+    for (active, name) in [
+        (modifiers.control, "Ctrl"),
+        (modifiers.alt, "Alt"),
+        (modifiers.shift, "Shift"),
+        (
+            modifiers.platform,
+            if os == OperatingSystem::Mac {
+                "Cmd"
+            } else {
+                "Super"
             },
-            EDITOR,
-            cx,
-        );
-        bind(
-            &format!("shift-{keys}"),
-            MovePage { down, extend: true },
-            EDITOR,
-            cx,
-        );
+        ),
+    ] {
+        if active {
+            parts.push(name.to_owned());
+        }
     }
-
-    bind("backspace", Backspace, EDITOR, cx);
-    bind("shift-backspace", Backspace, EDITOR, cx);
-    bind("delete", Delete, EDITOR, cx);
-    bind(
-        if mac {
-            "alt-backspace"
-        } else {
-            "ctrl-backspace"
-        },
-        DeleteWord,
-        EDITOR,
-        cx,
-    );
-    bind("enter", Newline, EDITOR, cx);
-    bind("shift-enter", Newline, EDITOR, cx);
-    bind("tab", Indent, EDITOR, cx);
-    bind("shift-tab", Outdent, EDITOR, cx);
-    bind("secondary-a", SelectAll, EDITOR, cx);
-    bind("secondary-x", Cut, EDITOR, cx);
-    bind("secondary-c", Copy, EDITOR, cx);
-    bind("secondary-v", Paste, EDITOR, cx);
-    bind("secondary-z", Undo, EDITOR, cx);
-    bind("secondary-shift-z", Redo, EDITOR, cx);
-    if !mac {
-        bind("ctrl-y", Redo, EDITOR, cx);
-    }
-
-    bind("secondary-n", New, None, cx);
-    bind("secondary-o", Open, None, cx);
-    bind("secondary-s", Save, None, cx);
-    bind("secondary-shift-s", SaveAs, None, cx);
-    bind("secondary-shift-p", CommandPalette, None, cx);
-    bind("secondary-q", Quit, None, cx);
-
-    cx.set_menus([
-        Menu::new("DevelopMe").items([MenuItem::action("Esci", Quit)]),
-        Menu::new("File").items([
-            MenuItem::action("Nuovo", New),
-            MenuItem::action("Apri…", Open),
-            MenuItem::separator(),
-            MenuItem::action("Salva", Save),
-            MenuItem::action("Salva con nome…", SaveAs),
-        ]),
-        Menu::new("Modifica").items([
-            MenuItem::action("Annulla", Undo),
-            MenuItem::action("Ripeti", Redo),
-            MenuItem::separator(),
-            MenuItem::action("Taglia", Cut),
-            MenuItem::action("Copia", Copy),
-            MenuItem::action("Incolla", Paste),
-            MenuItem::action("Seleziona tutto", SelectAll),
-        ]),
-        Menu::new("Vista").items([MenuItem::action("Palette dei comandi", CommandPalette)]),
-    ]);
+    parts.push(match key.as_str() {
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        key => {
+            let mut chars = key.chars();
+            chars.next().map_or(String::new(), |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    });
+    parts.join("+")
 }

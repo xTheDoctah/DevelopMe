@@ -147,6 +147,11 @@ impl Document {
         self.line_ending
     }
 
+    /// Un documento nuovo mai toccato, che si può sostituire senza perdere nulla.
+    pub fn is_pristine(&self) -> bool {
+        self.path.is_none() && self.is_empty() && !self.is_modified()
+    }
+
     pub fn is_modified(&self) -> bool {
         self.saved_at != Some(self.undo.len())
     }
@@ -440,6 +445,82 @@ impl Document {
             })
             .collect();
         self.apply_edits(edits).expect("inizi di riga distinti");
+    }
+
+    /// Apre una riga sotto quella corrente senza spezzarla.
+    pub fn newline_below(&mut self) {
+        self.move_cursor(Movement::LineEnd, false);
+        self.newline();
+    }
+
+    /// Duplica la selezione, o la riga se non c'è selezione.
+    pub fn duplicate(&mut self) {
+        let selection = self.selection;
+        let (at, text) = if selection.is_empty() {
+            let line = self.line_of(selection.head);
+            (
+                self.content_end(line),
+                format!("\n{}", self.line_text(line)),
+            )
+        } else {
+            (selection.range().end, self.selected_text())
+        };
+        self.edit_and_move(at..at, &text, text.len() as isize);
+    }
+
+    /// Elimina le righe toccate dalla selezione e mantiene la colonna.
+    pub fn delete_lines(&mut self) {
+        let column = self.column_of(self.selection.head);
+        let (first, last) = self.selected_lines().into_inner();
+        let mut range = self.line_start(first)..self.line_end(last);
+        // Dell'ultima riga va tolto l'a capo che la precede.
+        if last + 1 == self.line_count() {
+            range.start = range.start.saturating_sub(1);
+        }
+        self.edit_and_move(range, "", 0);
+        let line = first.min(self.line_count() - 1);
+        self.select_after_edit(Selection::cursor(self.offset_at(line, column)));
+    }
+
+    /// Scambia le righe selezionate con quella sopra o sotto.
+    pub fn move_lines(&mut self, down: bool) {
+        let (first, last) = self.selected_lines().into_inner();
+        if (down && last + 1 == self.line_count()) || (!down && first == 0) {
+            return;
+        }
+        let block = self.slice(self.line_start(first)..self.content_end(last));
+        if down {
+            let next = self.line_text(last + 1);
+            let range = self.line_start(first)..self.content_end(last + 1);
+            self.edit_and_move(range, &format!("{next}\n{block}"), next.len() as isize + 1);
+        } else {
+            let previous = self.line_text(first - 1);
+            let range = self.line_start(first - 1)..self.content_end(last);
+            let distance = -(previous.len() as isize + 1);
+            self.edit_and_move(range, &format!("{block}\n{previous}"), distance);
+        }
+    }
+
+    /// Sostituisce `range` e sposta la selezione attuale di `distance` byte.
+    fn edit_and_move(&mut self, range: Range<usize>, text: &str, distance: isize) {
+        let Selection { anchor, head } = self.selection;
+        self.replace(range, text, EditKind::Other);
+        self.select_after_edit(Selection {
+            anchor: anchor.saturating_add_signed(distance),
+            head: head.saturating_add_signed(distance),
+        });
+    }
+
+    /// Come `set_selection`, ma anche "ripeti" tornerà qui.
+    fn select_after_edit(&mut self, selection: Selection) {
+        self.set_selection(selection);
+        if let Some(last) = self.undo.last_mut() {
+            last.after = self.selection;
+        }
+    }
+
+    fn content_end(&self, line: usize) -> usize {
+        self.line_start(line) + self.line_text(line).len()
     }
 
     /// Se la selezione finisce a inizio riga, quella riga è esclusa.

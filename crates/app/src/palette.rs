@@ -9,21 +9,16 @@ use crate::theme;
 
 const MAX_VISIBLE: usize = 10;
 
-pub enum PaletteCommand {
-    Action(Box<dyn Action>),
-    Plugin { plugin: String, command: String },
-}
-
 pub struct PaletteItem {
     pub title: SharedString,
-    /// Chi offre il comando, mostrato a destra.
+    /// Gruppo e scorciatoia, mostrati a destra.
     pub source: SharedString,
-    pub command: PaletteCommand,
+    pub action: Box<dyn Action>,
 }
 
 pub enum PaletteEvent {
     Dismissed,
-    Confirmed(PaletteCommand),
+    Confirmed(Box<dyn Action>),
 }
 
 pub struct Palette {
@@ -31,38 +26,58 @@ pub struct Palette {
     items: Vec<PaletteItem>,
     query: String,
     selected: usize,
+    placeholder: &'static str,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn new(items: Vec<PaletteItem>, cx: &mut Context<Self>) -> Self {
+    pub fn new(items: Vec<PaletteItem>, placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
             items,
             query: String::new(),
             selected: 0,
+            placeholder,
         }
     }
 
-    /// Indici delle voci che contengono tutte le parole cercate.
+    pub fn extend(&mut self, items: Vec<PaletteItem>, cx: &mut Context<Self>) {
+        self.items.extend(items);
+        cx.notify();
+    }
+
+    /// Indici delle voci che contengono tutte le parole cercate. Prima quelle il cui
+    /// titolo inizia con la ricerca, poi quelle che la contengono nel titolo.
     fn matches(&self) -> Vec<usize> {
         let query = self.query.to_lowercase();
-        self.items
+        let query = query.trim();
+        let mut matches: Vec<_> = self
+            .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                let text = format!("{} {}", item.title, item.source).to_lowercase();
-                query.split_whitespace().all(|word| text.contains(word))
+            .filter_map(|(index, item)| {
+                let title = item.title.to_lowercase();
+                let source = item.source.to_lowercase();
+                let found = query
+                    .split_whitespace()
+                    .all(|word| title.contains(word) || source.contains(word));
+                let rank = match title.find(query) {
+                    Some(0) => 0,
+                    Some(_) => 1,
+                    None => 2,
+                };
+                found.then_some((rank, index))
             })
-            .map(|(index, _)| index)
-            .collect()
+            .collect();
+        matches.sort();
+        matches.into_iter().map(|(_, index)| index).collect()
     }
 
     fn confirm(&mut self, position: usize, cx: &mut Context<Self>) {
         if let Some(&index) = self.matches().get(position) {
             let item = self.items.swap_remove(index);
-            cx.emit(PaletteEvent::Confirmed(item.command));
+            cx.emit(PaletteEvent::Confirmed(item.action));
         }
     }
 
@@ -104,6 +119,7 @@ impl Focusable for Palette {
 
 impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme::colors(cx);
         let matches = self.matches();
         let first = (self.selected + 1).saturating_sub(MAX_VISIBLE);
         let rows = matches
@@ -122,11 +138,17 @@ impl Render for Palette {
                     .py_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .when(position == self.selected, |row| row.bg(theme::selection()))
-                    .hover(|row| row.bg(theme::hover()))
+                    .when(position == self.selected, |row| row.bg(colors.selection))
+                    .hover(|row| row.bg(colors.hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.confirm(position, cx)))
-                    .child(item.title.clone())
-                    .child(div().text_color(theme::muted()).child(item.source.clone()))
+                    .child(div().flex_none().child(item.title.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(colors.muted)
+                            .child(item.source.clone()),
+                    )
             });
         let rows: Vec<_> = rows.collect();
 
@@ -153,8 +175,8 @@ impl Render for Palette {
                     .p_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::panel())
+                    .border_color(colors.border)
+                    .bg(colors.panel)
                     .shadow_lg()
                     .child(
                         div()
@@ -164,15 +186,13 @@ impl Render for Palette {
                             .items_center()
                             .when(self.query.is_empty(), |input| {
                                 input
-                                    .child(div().w(px(2.)).h(px(18.)).bg(theme::accent()))
-                                    .child(
-                                        div().text_color(theme::muted()).child("Cerca un comando"),
-                                    )
+                                    .child(div().w(px(2.)).h(px(18.)).bg(colors.accent))
+                                    .child(div().text_color(colors.muted).child(self.placeholder))
                             })
                             .when(!self.query.is_empty(), |input| {
                                 input
                                     .child(self.query.clone())
-                                    .child(div().w(px(2.)).h(px(18.)).bg(theme::accent()))
+                                    .child(div().w(px(2.)).h(px(18.)).bg(colors.accent))
                             }),
                     )
                     .children(rows)
@@ -181,8 +201,8 @@ impl Render for Palette {
                             div()
                                 .px_3()
                                 .py_1()
-                                .text_color(theme::muted())
-                                .child("Nessun comando trovato"),
+                                .text_color(colors.muted)
+                                .child("Nessun risultato"),
                         )
                     }),
             )

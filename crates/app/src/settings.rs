@@ -1,0 +1,249 @@
+//! Preferenze, temi e sessione, salvati nella cartella di configurazione dell'utente.
+
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use developme_core::write_file;
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::theme::{self, Theme};
+
+/// Contenuto di `settings.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    theme: Option<String>,
+    /// Solo le scorciatoie cambiate. `null` significa "nessuna scorciatoia".
+    keybindings: BTreeMap<String, Option<String>>,
+}
+
+/// Contenuto di `session.json`: cosa riaprire al prossimo avvio.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub folder: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub active: usize,
+}
+
+struct LoadedTheme {
+    theme: Theme,
+    /// Assente per i temi inclusi.
+    path: Option<PathBuf>,
+}
+
+pub struct Settings {
+    directory: PathBuf,
+    preferences: Preferences,
+    /// `settings.json` esiste ma non si legge: non va sovrascritto.
+    unreadable: bool,
+    themes: Vec<LoadedTheme>,
+    pub font: String,
+    /// Problemi trovati al caricamento, da mostrare all'utente.
+    pub problems: Vec<String>,
+}
+
+impl Global for Settings {}
+
+/// Dove finirà un tema importato.
+pub enum ImportTarget {
+    New(PathBuf),
+    Replace(PathBuf),
+}
+
+pub fn default_directory() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("developme")
+}
+
+impl Settings {
+    pub fn load(directory: PathBuf, cx: &App) -> Self {
+        let mut problems = Vec::new();
+        let (preferences, unreadable) = match read_json(&directory.join("settings.json")) {
+            Ok(preferences) => (preferences.unwrap_or_default(), false),
+            Err(error) => {
+                problems.push(format!("settings.json: {error}"));
+                (Preferences::default(), true)
+            }
+        };
+        let mut settings = Self {
+            directory,
+            preferences,
+            unreadable,
+            themes: Vec::new(),
+            font: theme::monospace_font(cx),
+            problems,
+        };
+        settings.reload_themes();
+        if let Some(name) = &settings.preferences.theme
+            && settings.find_theme(name).is_none()
+        {
+            settings.problems.push(format!("tema non trovato: {name}"));
+        }
+        settings
+    }
+
+    fn save(&self) -> Result<(), String> {
+        if self.unreadable {
+            return Err("settings.json contiene errori: correggilo e riavvia".into());
+        }
+        write_json(&self.directory.join("settings.json"), &self.preferences)
+    }
+
+    /// Modifica le preferenze solo se si riesce a salvarle.
+    fn change(&mut self, change: impl FnOnce(&mut Preferences)) -> Result<(), String> {
+        let previous = self.preferences.clone();
+        change(&mut self.preferences);
+        self.save().inspect_err(|_| self.preferences = previous)
+    }
+
+    // --- Temi ---
+
+    pub fn themes_directory(&self) -> PathBuf {
+        self.directory.join("themes")
+    }
+
+    pub fn themes(&self) -> impl Iterator<Item = &Theme> {
+        self.themes.iter().map(|loaded| &loaded.theme)
+    }
+
+    fn find_theme(&self, name: &str) -> Option<&LoadedTheme> {
+        self.themes.iter().find(|loaded| loaded.theme.name == name)
+    }
+
+    pub fn theme(&self) -> &Theme {
+        let chosen = self
+            .preferences
+            .theme
+            .as_deref()
+            .and_then(|name| self.find_theme(name));
+        &chosen.unwrap_or(&self.themes[0]).theme
+    }
+
+    pub fn select_theme(&mut self, name: &str) -> Result<(), String> {
+        self.change(|preferences| preferences.theme = Some(name.into()))
+    }
+
+    fn reload_themes(&mut self) {
+        self.themes = Theme::builtin()
+            .into_iter()
+            .map(|theme| LoadedTheme { theme, path: None })
+            .collect();
+        let Ok(entries) = fs::read_dir(self.themes_directory()) else {
+            return;
+        };
+        let mut paths: Vec<_> = entries
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .collect();
+        paths.sort();
+        for path in paths {
+            let theme = fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|json| Theme::parse(&json));
+            match theme {
+                Ok(theme) if self.find_theme(&theme.name).is_some() => {
+                    self.problems
+                        .push(format!("tema duplicato: {}", theme.name));
+                }
+                Ok(theme) => self.themes.push(LoadedTheme {
+                    theme,
+                    path: Some(path),
+                }),
+                Err(error) => self.problems.push(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+
+    pub fn import_target(&self, theme: &Theme, source: &Path) -> Result<ImportTarget, String> {
+        if let Some(existing) = self.find_theme(&theme.name) {
+            return match &existing.path {
+                Some(path) => Ok(ImportTarget::Replace(path.clone())),
+                None => Err(format!("«{}» è il nome di un tema incluso", theme.name)),
+            };
+        }
+        let stem = source
+            .file_stem()
+            .map_or("tema".into(), |stem| stem.to_string_lossy());
+        let directory = self.themes_directory();
+        let path = (1..)
+            .map(|number| match number {
+                1 => directory.join(format!("{stem}.json")),
+                _ => directory.join(format!("{stem}-{number}.json")),
+            })
+            .find(|path| !path.exists())
+            .expect("la sequenza è infinita");
+        Ok(ImportTarget::New(path))
+    }
+
+    /// Copia il tema tra quelli dell'utente e lo attiva.
+    pub fn import_theme(&mut self, name: &str, json: &str, path: &Path) -> Result<(), String> {
+        fs::create_dir_all(self.themes_directory()).map_err(|error| error.to_string())?;
+        write_file(path, json).map_err(|error| error.to_string())?;
+        self.problems.clear();
+        self.reload_themes();
+        self.select_theme(name)
+    }
+
+    // --- Scorciatoie ---
+
+    /// `None` se vale quella predefinita, `Some(None)` se l'utente l'ha tolta.
+    pub fn keybinding(&self, command: &str) -> Option<Option<&str>> {
+        self.preferences
+            .keybindings
+            .get(command)
+            .map(Option::as_deref)
+    }
+
+    pub fn set_keybinding(&mut self, command: &str, keys: Option<String>) -> Result<(), String> {
+        self.change(|preferences| {
+            preferences.keybindings.insert(command.into(), keys);
+        })
+    }
+
+    pub fn reset_keybinding(&mut self, command: &str) -> Result<(), String> {
+        self.change(|preferences| {
+            preferences.keybindings.remove(command);
+        })
+    }
+
+    // --- Sessione ---
+
+    /// Una sessione illeggibile vale come assente: contiene solo comodità.
+    pub fn session(&self) -> Session {
+        read_json(&self.directory.join("session.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_session(&self, session: &Session) -> Result<(), String> {
+        write_json(&self.directory.join("session.json"), session)
+    }
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read_to_string(path) {
+        Ok(json) => serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    write_file(path, &format!("{json}\n")).map_err(|error| format!("{}: {error}", path.display()))
+}

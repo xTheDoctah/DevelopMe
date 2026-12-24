@@ -42,7 +42,7 @@ pub(crate) fn encode(text: String, ending: LineEnding) -> String {
 
 /// Un file esistente si sostituisce in modo atomico, così un errore a metà scrittura
 /// non lo tronca. I link simbolici e i permessi restano.
-pub(crate) fn write(path: &Path, contents: &str) -> io::Result<()> {
+pub fn write(path: &Path, contents: &str) -> io::Result<()> {
     let target = match fs::canonicalize(path) {
         Ok(target) => target,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return fs::write(path, contents),

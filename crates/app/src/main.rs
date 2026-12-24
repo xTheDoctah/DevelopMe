@@ -4,8 +4,12 @@
 mod commands;
 mod editor;
 mod editor_element;
+mod file_tree;
 mod frame;
+mod menu_bar;
 mod palette;
+mod settings;
+mod settings_view;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -17,12 +21,16 @@ use developme_plugin_api::PluginHost;
 use developme_plugin_text_tools::TextTools;
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
+use settings::Settings;
 use workspace::Workspace;
 
 fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
-        commands::init(cx);
+        let settings = Settings::load(settings::default_directory(), cx);
+        cx.set_global(settings);
+        let plugins = plugins();
+        commands::init(&plugins, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -42,7 +50,7 @@ fn main() {
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Workspace::new(path, plugins(), window, cx))
+            cx.new(|cx| Workspace::new(path, plugins, window, cx))
         });
         cx.spawn(async move |_| {
             if let Err(error) = opening.await {

@@ -1,32 +1,32 @@
 //! Cornice della finestra dove il sistema non la fornisce, come GNOME su Wayland.
 
 use gpui::{
-    AnyElement, App, CursorStyle, Decorations, MouseButton, ResizeEdge, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, CursorStyle, Decorations, MouseButton, ResizeEdge, Rgba, SharedString, Window,
+    div, prelude::*, px,
 };
 
-use crate::theme;
+use crate::theme::Colors;
 
 pub fn needs_frame(window: &Window) -> bool {
     matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
+/// Zona trascinabile con il titolo, seguita dai pulsanti della finestra.
 /// `on_close` decide se chiudere: possono esserci modifiche non salvate.
-pub fn title_bar(
+pub fn title(
     title: SharedString,
     window: &Window,
+    colors: Colors,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let controls = window.window_controls();
+    let hover = colors.hover;
     div()
         .flex()
-        .flex_none()
+        .flex_1()
+        .min_w_0()
+        .h_full()
         .items_center()
-        .h(px(36.))
-        .px_2()
-        .bg(theme::panel())
-        .border_b_1()
-        .border_color(theme::border())
         .on_mouse_down(MouseButton::Left, |event, window, _| {
             if event.click_count == 2 {
                 window.zoom_window();
@@ -34,21 +34,32 @@ pub fn title_bar(
                 window.start_window_move();
             }
         })
-        .child(div().flex_1().min_w_0().px_2().truncate().child(title))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_4()
+                .truncate()
+                .text_color(colors.muted)
+                .child(title),
+        )
         .when(controls.minimize, |bar| {
-            bar.child(button("minimize", "–", |window, _| {
+            bar.child(button("minimize", "–", hover, |window, _| {
                 window.minimize_window()
             }))
         })
         .when(controls.maximize, |bar| {
-            bar.child(button("maximize", "□", |window, _| window.zoom_window()))
+            bar.child(button("maximize", "□", hover, |window, _| {
+                window.zoom_window()
+            }))
         })
-        .child(button("close", "×", on_close))
+        .child(button("close", "×", hover, on_close))
 }
 
 fn button(
     id: &'static str,
     label: &'static str,
+    hover: Rgba,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
@@ -58,7 +69,7 @@ fn button(
         .justify_center()
         .size(px(28.))
         .rounded_md()
-        .hover(|button| button.bg(theme::hover()))
+        .hover(move |button| button.bg(hover))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(label)

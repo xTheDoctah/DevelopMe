@@ -8,8 +8,12 @@ publish.workspace = true
 developme-core.workspace = true
 developme-plugin-api.workspace = true
 developme-plugin-text-tools.workspace = true
+dirs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+ignore.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

@@ -2,50 +2,106 @@ use std::{fs, path::Path};
 
 use developme_core::EditKind;
 use developme_plugin_api::{API_VERSION, Action, DocumentSnapshot, Event, Manifest, Plugin};
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, rgb};
+use tempfile::TempDir;
 
 use super::*;
+use crate::theme::Theme;
 
 fn open<'a>(
     path: Option<&Path>,
     host: PluginHost,
+    config: &TempDir,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
-    cx.update(commands::init);
+    cx.update(|cx| {
+        let settings = Settings::load(config.path().to_owned(), cx);
+        cx.set_global(settings);
+        commands::init(&host, cx);
+    });
     let path = path.map(Path::to_owned);
     cx.add_window_view(|window, cx| Workspace::new(path, host, window, cx))
 }
 
+fn temporary() -> TempDir {
+    tempfile::tempdir().unwrap()
+}
+
 fn text(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> String {
     workspace.read_with(cx, |workspace, cx| {
-        workspace.editor.read(cx).document.text()
+        workspace.editor().read(cx).document.text()
     })
+}
+
+fn tabs(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> usize {
+    workspace.read_with(cx, |workspace, _| workspace.tab_count())
+}
+
+/// Preme la scorciatoia attuale di un comando, qualunque sia il sistema.
+fn press(id: &str, cx: &mut VisualTestContext) {
+    let keys = keys(id, cx).unwrap();
+    cx.simulate_keystrokes(&keys);
+}
+
+fn keys(id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| {
+        let command = commands::all(cx)
+            .iter()
+            .find(|command| command.id == id)
+            .unwrap();
+        commands::keys_of(command, cx)
+    })
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("manca {selector}"));
+    cx.simulate_click(bounds.center(), Modifiers::default());
 }
 
 #[gpui::test]
 fn typing_editing_and_undo(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(None, plugins(), cx);
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
     cx.simulate_input("  ciao mondo");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("x");
     assert_eq!(text(&workspace, cx), "  ciao mondo\n  x");
     cx.simulate_keystrokes("up end shift-home backspace");
     assert_eq!(text(&workspace, cx), "  \n  x");
-    cx.simulate_keystrokes("secondary-z");
+    press("edit.undo", cx);
     assert_eq!(text(&workspace, cx), "  ciao mondo\n  x");
-    cx.simulate_keystrokes("secondary-a secondary-x");
+    press("edit.select-all", cx);
+    press("edit.cut", cx);
     assert_eq!(text(&workspace, cx), "");
-    cx.simulate_keystrokes("secondary-v secondary-v");
+    press("edit.paste", cx);
+    press("edit.paste", cx);
     assert_eq!(text(&workspace, cx), "  ciao mondo\n  x  ciao mondo\n  x");
 }
 
 #[gpui::test]
+fn intellij_line_shortcuts(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
+    cx.simulate_input("a");
+    press("edit.duplicate", cx);
+    cx.simulate_input("b");
+    assert_eq!(text(&workspace, cx), "a\nab");
+    press("edit.move-up", cx);
+    assert_eq!(text(&workspace, cx), "ab\na");
+    press("edit.delete-line", cx);
+    assert_eq!(text(&workspace, cx), "a");
+}
+
+#[gpui::test]
 fn click_places_cursor(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(None, plugins(), cx);
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
     cx.simulate_input("abc");
     cx.simulate_keystrokes("enter enter");
     let target = workspace.read_with(cx, |workspace, cx| {
-        let editor = workspace.editor.read(cx);
+        let editor = workspace.editor().read(cx);
         editor
             .layout
             .as_ref()
@@ -60,17 +116,17 @@ fn click_places_cursor(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cursor_stays_visible_in_long_files(cx: &mut TestAppContext) {
-    let directory = tempfile::tempdir().unwrap();
+    let (config, directory) = (temporary(), temporary());
     let path = directory.path().join("lungo.txt");
     fs::write(&path, "riga\n".repeat(100_000)).unwrap();
-    let (workspace, cx) = open(Some(&path), plugins(), cx);
+    let (workspace, cx) = open(Some(&path), plugins(), &config, cx);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-down"
     } else {
         "ctrl-end"
     });
     workspace.read_with(cx, |workspace, cx| {
-        let editor = workspace.editor.read(cx);
+        let editor = workspace.editor().read(cx);
         let layout = editor.layout.as_ref().unwrap();
         assert!(
             layout
@@ -82,52 +138,304 @@ fn cursor_stays_visible_in_long_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn save_as_then_save(cx: &mut TestAppContext) {
-    let directory = tempfile::tempdir().unwrap();
+fn save_asks_for_a_path_only_once(cx: &mut TestAppContext) {
+    let (config, directory) = (temporary(), temporary());
     let path = directory.path().join("nuovo.txt");
-    let (workspace, cx) = open(None, plugins(), cx);
+    let (_, cx) = open(None, plugins(), &config, cx);
     cx.simulate_input("uno");
     assert_eq!(cx.window_title().unwrap(), "• Senza titolo — DevelopMe");
-    cx.simulate_keystrokes("secondary-s");
+    press("file.save-all", cx);
     cx.simulate_new_path_selection(|_| Some(path.clone()));
     cx.run_until_parked();
     assert_eq!(fs::read_to_string(&path).unwrap(), "uno");
     assert_eq!(cx.window_title().unwrap(), "nuovo.txt — DevelopMe");
     cx.simulate_input("!");
-    cx.simulate_keystrokes("secondary-s");
+    press("file.save-all", cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "uno!");
-    assert!(!workspace.read_with(cx, |workspace, cx| {
-        workspace.editor.read(cx).document.is_modified()
-    }));
+    assert_eq!(cx.window_title().unwrap(), "nuovo.txt — DevelopMe");
 }
 
 #[gpui::test]
-fn unsaved_changes_are_never_dropped_silently(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(None, plugins(), cx);
+fn closing_a_tab_never_drops_changes_silently(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
     cx.simulate_input("importante");
-    cx.simulate_keystrokes("secondary-n");
+    press("file.new", cx);
+    assert_eq!(tabs(&workspace, cx), 2);
+    press("view.previous-tab", cx);
+    assert_eq!(text(&workspace, cx), "importante");
+    press("file.close", cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Annulla");
     cx.run_until_parked();
-    assert_eq!(text(&workspace, cx), "importante");
-    cx.simulate_keystrokes("secondary-n");
+    assert_eq!(tabs(&workspace, cx), 2);
+    press("file.close", cx);
     cx.simulate_prompt_answer("Non salvare");
     cx.run_until_parked();
+    assert_eq!(tabs(&workspace, cx), 1);
     assert_eq!(text(&workspace, cx), "");
 }
 
 #[gpui::test]
+fn save_all_writes_every_open_file(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let paths = ["a.txt", "b.txt"].map(|name| project.path().join(name));
+    let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+    for path in &paths {
+        fs::write(path, "x").unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_path(path, false, window, cx)
+        });
+        cx.simulate_input("!");
+    }
+    // Riaprire un file torna alla sua scheda.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_path(&paths[0], false, window, cx)
+    });
+    assert_eq!(tabs(&workspace, cx), 2);
+    press("file.save-all", cx);
+    for path in &paths {
+        assert_eq!(fs::read_to_string(path).unwrap(), "!x");
+    }
+}
+
+#[gpui::test]
+fn project_tree_opens_files_and_session_is_restored(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    fs::create_dir_all(project.path().join("src")).unwrap();
+    fs::create_dir_all(project.path().join(".git")).unwrap();
+    fs::write(project.path().join("README.md"), "leggimi").unwrap();
+    fs::write(project.path().join("src/main.rs"), "fn main() {}").unwrap();
+
+    let names = |workspace: &Entity<Workspace>, cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let tree = workspace.tree.as_ref().unwrap().0.read(cx);
+            tree.names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
+    {
+        let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+        assert_eq!(names(&workspace, cx), ["src", "README.md"]);
+        click("tree-src", cx);
+        assert_eq!(names(&workspace, cx), ["src", "main.rs", "README.md"]);
+        click("tree-main.rs", cx);
+        click("tree-README.md", cx);
+        assert_eq!(tabs(&workspace, cx), 2);
+        press("view.previous-tab", cx);
+        assert_eq!(text(&workspace, cx), "fn main() {}");
+    }
+    let (workspace, cx) = open(None, plugins(), &config, cx);
+    assert_eq!(names(&workspace, cx), ["src", "README.md"]);
+    assert_eq!(tabs(&workspace, cx), 2);
+    assert_eq!(text(&workspace, cx), "fn main() {}");
+}
+
+#[gpui::test]
+fn opening_one_file_keeps_the_saved_session(cx: &mut TestAppContext) {
+    let (config, directory) = (temporary(), temporary());
+    let session = config.path().join("session.json");
+    fs::write(&session, "{}").unwrap();
+    let path = directory.path().join("a.txt");
+    fs::write(&path, "a").unwrap();
+    open(Some(&path), plugins(), &config, cx);
+    assert_eq!(fs::read_to_string(&session).unwrap(), "{}");
+}
+
+#[gpui::test]
 fn palette_runs_plugin_command(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(None, plugins(), cx);
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
     cx.simulate_input("ciao");
-    cx.simulate_keystrokes("secondary-a secondary-shift-p");
+    press("edit.select-all", cx);
+    press("view.palette", cx);
     assert!(workspace.read_with(cx, |workspace, _| workspace.palette.is_some()));
     cx.simulate_keystrokes("m a i u s enter");
     assert_eq!(text(&workspace, cx), "CIAO");
     assert!(workspace.read_with(cx, |workspace, _| workspace.palette.is_none()));
     // Il focus torna all'editor e la modifica del plugin si annulla in un passo.
-    cx.simulate_keystrokes("secondary-z");
+    press("edit.undo", cx);
     assert_eq!(text(&workspace, cx), "ciao");
+}
+
+fn tap_shift(cx: &mut VisualTestContext) {
+    cx.simulate_modifiers_change(Modifiers::shift());
+    cx.simulate_modifiers_change(Modifiers::none());
+}
+
+#[gpui::test]
+fn double_shift_finds_files_and_actions(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    fs::create_dir_all(project.path().join("src")).unwrap();
+    fs::create_dir_all(project.path().join("target")).unwrap();
+    fs::write(project.path().join(".gitignore"), "/target").unwrap();
+    fs::write(project.path().join("src/motore.rs"), "motore").unwrap();
+    fs::write(project.path().join("target/motore.rs"), "ignorato").unwrap();
+    let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+    let is_open = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.palette.is_some())
+    };
+
+    tap_shift(cx);
+    assert!(!is_open(cx));
+    tap_shift(cx);
+    assert!(is_open(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("m o t o r e enter");
+    assert_eq!(text(&workspace, cx), "motore");
+
+    // Scrivere maiuscole non apre la ricerca.
+    tap_shift(cx);
+    cx.simulate_input("A");
+    tap_shift(cx);
+    assert!(!is_open(cx));
+
+    cx.update(|_, cx| commands::unbind("view.search-everywhere", cx).unwrap());
+    cx.simulate_input("b");
+    tap_shift(cx);
+    tap_shift(cx);
+    assert!(!is_open(cx));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn top_menu_runs_commands_on_the_editor(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
+    cx.simulate_input("ciao");
+    click("menu-Modifica", cx);
+    click("item-edit.duplicate", cx);
+    assert_eq!(text(&workspace, cx), "ciao\nciao");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.open_menu.is_none()));
+    click("menu-File", cx);
+    click("item-app.settings", cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
+}
+
+#[gpui::test]
+fn shortcuts_can_be_changed_removed_and_reset(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (workspace, cx) = open(None, plugins(), &config, cx);
+    cx.simulate_input("ciao");
+    press("app.settings", cx);
+    let view = workspace.read_with(cx, |workspace, _| {
+        workspace.settings.as_ref().unwrap().0.clone()
+    });
+    let original = keys("edit.duplicate", cx);
+
+    // Rifiutate: senza modificatore, riservata, già in uso. Si resta in ascolto.
+    view.update(cx, |view, cx| view.record("edit.duplicate".into(), cx));
+    let taken = keys("edit.undo", cx).unwrap();
+    for refused in ["k", "shift-left", &taken] {
+        cx.simulate_keystrokes(refused);
+        assert_eq!(keys("edit.duplicate", cx), original);
+    }
+    // Premere prima ctrl da solo non conta come risposta.
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_modifiers_change(Modifiers::none());
+    cx.simulate_keystrokes("ctrl-alt-k");
+    assert_eq!(keys("edit.duplicate", cx).unwrap(), "ctrl-alt-k");
+    assert_eq!(text(&workspace, cx), "ciao");
+
+    cx.simulate_keystrokes("escape ctrl-alt-k");
+    assert_eq!(text(&workspace, cx), "ciao\nciao");
+    cx.simulate_keystrokes(original.as_ref().unwrap());
+    assert_eq!(text(&workspace, cx), "ciao\nciao");
+
+    cx.update(|_, cx| commands::unbind("edit.duplicate", cx).unwrap());
+    cx.simulate_keystrokes("ctrl-alt-k");
+    assert_eq!(text(&workspace, cx), "ciao\nciao");
+    // Rimossa resta rimossa anche dopo un riavvio.
+    cx.update(|_, cx| {
+        let settings = Settings::load(config.path().to_owned(), cx);
+        cx.set_global(settings);
+    });
+    assert_eq!(keys("edit.duplicate", cx), None);
+    cx.update(|_, cx| commands::reset("edit.duplicate", cx).unwrap());
+    assert_eq!(keys("edit.duplicate", cx), original);
+}
+
+#[gpui::test]
+fn default_shortcuts_do_not_collide(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (_, cx) = open(None, plugins(), &config, cx);
+    cx.update(|_, cx| {
+        let ids: Vec<_> = commands::all(cx)
+            .iter()
+            .map(|command| command.id.clone())
+            .collect();
+        for id in ids {
+            commands::reset(&id, cx).unwrap();
+        }
+    });
+}
+
+#[gpui::test]
+fn themes_load_from_file_and_persist(cx: &mut TestAppContext) {
+    let config = temporary();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/themes/oceano.json");
+    let (workspace, cx) = open(None, plugins(), &config, cx);
+    press("app.settings", cx);
+    let active =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| cx.global::<Settings>().theme().clone());
+    let view = workspace.read_with(cx, |workspace, _| {
+        workspace.settings.as_ref().unwrap().0.clone()
+    });
+    view.update_in(cx, |view, window, cx| view.load_theme(window, cx));
+    cx.simulate_path_prompt_response(|_| Some(vec![example.clone()]));
+    cx.run_until_parked();
+    assert_eq!(active(cx).name, "Oceano");
+    assert_eq!(active(cx).colors.background, rgb(0x0f1c2e));
+    cx.update(|_, cx| {
+        let settings = Settings::load(config.path().to_owned(), cx);
+        cx.set_global(settings);
+    });
+    assert_eq!(active(cx).name, "Oceano");
+
+    // Lo stesso nome chiede conferma prima di sostituire.
+    view.update_in(cx, |view, window, cx| view.load_theme(window, cx));
+    cx.simulate_path_prompt_response(|_| Some(vec![example.clone()]));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Sostituisci");
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_dir(config.path().join("themes")).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn invalid_themes_are_explained() {
+    let light = Theme::parse(r#"{"name": "A", "appearance": "light"}"#).unwrap();
+    assert_eq!(light.colors, Theme::builtin()[1].colors);
+    let error = Theme::parse(r##"{"name": "A", "colors": {"backgruond": "#fff"}}"##).unwrap_err();
+    assert!(error.contains("backgruond"));
+    assert!(Theme::parse(r#"{"name": "A", "colors": {"text": "blu"}}"#).is_err());
+    assert!(Theme::parse("{").is_err());
+}
+
+#[gpui::test]
+fn broken_settings_file_is_never_overwritten(cx: &mut TestAppContext) {
+    let config = temporary();
+    let path = config.path().join("settings.json");
+    fs::write(&path, "{ rotto").unwrap();
+    let (_, cx) = open(None, plugins(), &config, cx);
+    cx.update(|_, cx| {
+        assert!(!cx.global::<Settings>().problems.is_empty());
+        assert!(commands::unbind("edit.undo", cx).is_err());
+        assert!(
+            cx.global_mut::<Settings>()
+                .select_theme("DevelopMe chiaro")
+                .is_err()
+        );
+        assert_eq!(cx.global::<Settings>().theme().name, "DevelopMe scuro");
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{ rotto");
 }
 
 struct FinalNewline;
@@ -165,17 +473,17 @@ impl Plugin for FinalNewline {
 
 #[gpui::test]
 fn plugins_can_edit_before_saving(cx: &mut TestAppContext) {
-    let directory = tempfile::tempdir().unwrap();
+    let (config, directory) = (temporary(), temporary());
     let path = directory.path().join("a.txt");
     fs::write(&path, "a").unwrap();
     let mut host = PluginHost::default();
     host.register(Box::new(FinalNewline)).unwrap();
-    let (workspace, cx) = open(Some(&path), host, cx);
+    let (workspace, cx) = open(Some(&path), host, &config, cx);
     workspace.update(cx, |workspace, cx| {
-        workspace.editor.update(cx, |editor, _| {
+        workspace.editor().clone().update(cx, |editor, _| {
             editor.document.insert("b", EditKind::Typing)
         });
     });
-    cx.simulate_keystrokes("secondary-s");
+    press("file.save-all", cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "ba\n");
 }

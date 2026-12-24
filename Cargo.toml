@@ -12,9 +12,11 @@ publish = false
 developme-core = { path = "crates/core" }
 developme-plugin-api = { path = "crates/plugin-api" }
 developme-plugin-text-tools = { path = "crates/plugins/text-tools" }
+dirs = "7"
 gpui = "0.3.0"
 # Senza `wayland` e `x11`, su Linux l'app parte senza finestra. Altrove non hanno effetto.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+ignore = "0.4"
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -1,0 +1,16 @@
+{
+  "name": "Oceano",
+  "appearance": "dark",
+  "colors": {
+    "background": "#0f1c2e",
+    "panel": "#14263d",
+    "border": "#24405f",
+    "text": "#d6e6f5",
+    "muted": "#7f9bb8",
+    "accent": "#4fd1c5",
+    "error": "#ff8f8f",
+    "selection": "#4fd1c540",
+    "current_line": "#152840",
+    "hover": "#1f3a58"
+  }
+}

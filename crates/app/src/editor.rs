@@ -12,6 +12,7 @@ use gpui::{
 use crate::{
     commands::*,
     editor_element::{EditorElement, EditorLayout},
+    settings::Settings,
     theme,
 };
 
@@ -36,7 +37,7 @@ impl Editor {
         Self {
             document,
             focus: cx.focus_handle(),
-            font: theme::monospace_font(cx),
+            font: cx.global::<Settings>().font.clone(),
             marked: None,
             scroll_top: 0.,
             scroll_left: px(0.),
@@ -313,13 +314,14 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme::colors(cx);
         div()
             .size_full()
             .key_context("Editor")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
-            .bg(theme::background())
-            .text_color(theme::text())
+            .bg(colors.background)
+            .text_color(colors.text)
             .font_family(self.font.clone())
             .text_size(px(theme::FONT_SIZE))
             .line_height(px(theme::LINE_HEIGHT))
@@ -335,8 +337,26 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
                 this.edit(window, cx, |document| document.delete(Movement::Right))
             }))
-            .on_action(cx.listener(|this, _: &DeleteWord, window, cx| {
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, window, cx| {
                 this.edit(window, cx, |document| document.delete(Movement::WordLeft))
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, window, cx| {
+                this.edit(window, cx, |document| document.delete(Movement::WordRight))
+            }))
+            .on_action(cx.listener(|this, _: &MoveLineUp, window, cx| {
+                this.edit(window, cx, |document| document.move_lines(false))
+            }))
+            .on_action(cx.listener(|this, _: &MoveLineDown, window, cx| {
+                this.edit(window, cx, |document| document.move_lines(true))
+            }))
+            .on_action(cx.listener(|this, _: &NewlineBelow, window, cx| {
+                this.edit(window, cx, Document::newline_below)
+            }))
+            .on_action(cx.listener(|this, _: &DuplicateLine, window, cx| {
+                this.edit(window, cx, Document::duplicate)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteLine, window, cx| {
+                this.edit(window, cx, Document::delete_lines)
             }))
             .on_action(
                 cx.listener(|this, _: &Newline, window, cx| {

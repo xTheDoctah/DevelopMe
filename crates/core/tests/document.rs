@@ -201,3 +201,38 @@ fn saving_keeps_symlinks_and_permissions() {
     fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
     assert!(document.save_to(&link).is_err());
 }
+
+#[test]
+fn line_operations() {
+    let mut document = Document::new("uno\ndue\ntre");
+    document.set_selection(Selection::cursor(5));
+    document.duplicate();
+    assert_eq!(document.text(), "uno\ndue\ndue\ntre");
+    assert_eq!(document.cursor_position(), (3, 2));
+    document.delete_lines();
+    assert_eq!(document.text(), "uno\ndue\ntre");
+    assert_eq!(document.cursor_position(), (3, 2));
+    document.move_lines(false);
+    assert_eq!(document.text(), "uno\ntre\ndue");
+    assert_eq!(document.cursor_position(), (2, 2));
+    document.move_lines(true);
+    assert_eq!(document.text(), "uno\ndue\ntre");
+    assert_eq!(document.cursor_position(), (3, 2));
+    document.move_lines(true);
+    document.delete_lines();
+    assert_eq!(document.text(), "uno\ndue");
+    document.undo();
+    assert_eq!(document.text(), "uno\ndue\ntre");
+
+    document.set_selection(Selection { anchor: 0, head: 3 });
+    document.duplicate();
+    assert_eq!(document.text(), "unouno\ndue\ntre");
+    assert_eq!(document.selection(), Selection { anchor: 3, head: 6 });
+    document.newline_below();
+    assert_eq!(document.text(), "unouno\n\ndue\ntre");
+
+    let mut document = Document::new("solo");
+    document.delete_lines();
+    document.delete_lines();
+    assert_eq!(document.text(), "");
+}
