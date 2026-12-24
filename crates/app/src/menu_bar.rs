@@ -2,9 +2,9 @@
 
 use gpui::{Context, MouseButton, Pixels, Window, div, prelude::*, px};
 
-use crate::{commands, theme, workspace::Workspace};
+use crate::{commands, theme, widgets::popup, workspace::Workspace};
 
-pub const HEIGHT: Pixels = px(36.);
+pub const HEIGHT: Pixels = px(40.);
 const LEFT: Pixels = px(6.);
 
 /// Stima per caratteri: serve a mettere ogni menu sotto il suo titolo.
@@ -19,11 +19,8 @@ impl Workspace {
             .into_iter()
             .map(|(title, _)| title)
             .collect();
-        div()
-            .flex()
-            .flex_none()
-            .pl(LEFT)
-            .children(titles.into_iter().enumerate().map(|(index, title)| {
+        div().flex().min_w_0().overflow_hidden().pl(LEFT).children(
+            titles.into_iter().enumerate().map(|(index, title)| {
                 let open = self.open_menu == Some(index);
                 let selector = format!("menu-{title}");
                 div()
@@ -32,11 +29,12 @@ impl Workspace {
                     .w(title_width(&title))
                     .h(px(26.))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
                     .rounded_md()
-                    .when(open, |button| button.bg(colors.hover))
-                    .hover(move |button| button.bg(colors.hover))
+                    .when(open, |button| button.bg(colors.pressed()))
+                    .hover(move |button| button.bg(colors.pressed()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -53,7 +51,8 @@ impl Workspace {
                         }
                     }))
                     .child(title)
-            }))
+            }),
+        )
     }
 
     /// Il menu aperto, da disegnare sopra al resto.
@@ -82,7 +81,11 @@ impl Workspace {
             .collect();
         let rows = items.into_iter().map(|item| {
             let Some((id, title, keys, action)) = item else {
-                return div().my_1().h(px(1.)).bg(colors.border).into_any_element();
+                return div()
+                    .my_1()
+                    .h(px(1.))
+                    .bg(colors.outline())
+                    .into_any_element();
             };
             let selector = format!("item-{id}");
             div()
@@ -93,7 +96,7 @@ impl Workspace {
                 .gap_8()
                 .px_3()
                 .py_1()
-                .rounded_sm()
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(move |row| row.bg(colors.selection))
                 .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
@@ -126,17 +129,12 @@ impl Workspace {
                     }),
                 )
                 .child(
-                    div()
+                    popup(colors)
                         .absolute()
                         .top_0()
                         .left(left)
                         .min_w(px(250.))
-                        .p_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.panel)
-                        .shadow_lg()
+                        .p(px(6.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(rows),
                 ),

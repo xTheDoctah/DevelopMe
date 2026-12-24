@@ -13,14 +13,15 @@ use developme_plugin_api::{
     PluginHost, Process, ProcessOutput, Response,
 };
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, PromptButton,
-    PromptLevel, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, PathPromptOptions,
+    PromptButton, PromptLevel, Rgba, SharedString, Subscription, Task, WeakEntity, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 
 use crate::{
     commands::{self, *},
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
-    docks::{Layout, PROJECT, RUN, Tool, hint},
+    docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
     frame,
@@ -35,6 +36,7 @@ use crate::{
     settings_view::{SettingsClosed, SettingsView},
     text_prompt::{TextPrompt, TextPromptEvent},
     theme,
+    widgets::icon_button,
 };
 
 struct Message {
@@ -804,7 +806,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Scelta della configurazione, avvio e arresto, accanto alle schede.
+    /// Scelta della configurazione, avvio e arresto, nella barra in alto.
     fn run_controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.tree.as_ref()?;
         let colors = theme::colors(cx);
@@ -813,19 +815,8 @@ impl Workspace {
             Some(configuration) => configuration.name.clone(),
             None => "Configura esecuzione…".into(),
         };
-        let button = |id: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(|| id.into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .h(px(24.))
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(move |button| button.bg(colors.hover))
+        let button = |id: &'static str, source, tint| {
+            icon_button(id, source, tint, 30., colors).debug_selector(|| id.into())
         };
         let has_configurations = !self.configurations.is_empty();
         Some(
@@ -834,11 +825,19 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap_1()
-                .px_2()
                 .child(
-                    button("run-choose")
-                        .max_w(px(200.))
+                    div()
+                        .id("run-choose")
+                        .debug_selector(|| "run-choose".into())
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(30.))
+                        .max_w(px(220.))
                         .px_2()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |button| button.bg(colors.pressed()))
                         .on_click(cx.listener(
                             move |this, _, window, cx| match has_configurations {
                                 true => this.choose_configuration(&ChooseRun, window, cx),
@@ -848,36 +847,76 @@ impl Workspace {
                             },
                         ))
                         .child(div().min_w_0().truncate().child(name))
-                        .when(has_configurations, |button| button.child(" ▾")),
+                        .when(has_configurations, |button| {
+                            button.child(icon(icons::CHEVRON_DOWN, 12., colors.muted))
+                        }),
                 )
                 .child(
-                    button("run-start")
+                    button("run-start", icons::PLAY, colors.added)
                         .tooltip(hint("Esegui".into()))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.run_selected(&RunSelected, window, cx)
-                        }))
-                        .child(icon(icons::PLAY, 16., colors.added)),
+                        })),
                 )
                 .when(running, |controls| {
                     controls.child(
-                        button("run-stop")
+                        button("run-stop", icons::STOP, colors.error)
                             .tooltip(hint("Ferma".into()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.console
                                     .update(cx, |console, cx| console.stop_current(cx))
-                            }))
-                            .child(icon(icons::STOP, 16., colors.error)),
+                            })),
                     )
                 })
                 .child(
-                    button("run-edit")
+                    button("run-edit", icons::EDIT, colors.muted)
                         .tooltip(hint("Modifica configurazioni".into()))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.edit_configurations(&EditRunConfigurations, window, cx)
-                        }))
-                        .child(icon(icons::EDIT, 15., colors.muted)),
+                        })),
                 ),
         )
+    }
+
+    /// Nome del progetto aperto. Un clic ne apre un altro.
+    fn project_button(&self, cx: &App) -> impl IntoElement + use<> {
+        let colors = theme::colors(cx);
+        let name = self.project(cx).map(|root| folder_name(&root));
+        let badge = name.as_ref().map(|name| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded(px(4.))
+                .bg(project_color(name))
+                .text_color(gpui::white())
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initials(name))
+        });
+        div()
+            .id("project")
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .h(px(30.))
+            .px_2()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |button| button.bg(colors.pressed()))
+            .tooltip(hint("Apri un'altra cartella".into()))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))
+            .children(badge)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(name.unwrap_or_else(|| "Apri cartella…".into())),
+            )
+            .child(icon(icons::CHEVRON_DOWN, 12., colors.muted))
     }
 
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1410,62 +1449,75 @@ impl Workspace {
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let document = &tab.editor.read(cx).document;
             let marker = if document.is_modified() { "• " } else { "" };
-            let label = format!("{marker}{}", name_of(document));
+            let name = name_of(document);
+            let (source, tint) = icons::file_icon(Path::new(&name), colors);
             let editor = tab.editor.clone();
+            let active = index == self.active;
+            let group = SharedString::from(format!("tab-{index}"));
             div()
                 .id(("tab", index))
+                .group(group.clone())
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_2()
+                .gap(px(6.))
                 .h_full()
                 .pl_3()
-                .pr_1()
-                .border_r_1()
-                .border_color(colors.border)
+                .pr(px(6.))
                 .cursor_pointer()
-                .map(|tab| match index == self.active {
-                    true => tab.bg(colors.background),
-                    false => tab
-                        .text_color(colors.muted)
-                        .hover(move |tab| tab.bg(colors.hover)),
-                })
+                .hover(move |tab| tab.bg(colors.hover))
+                .when(!active, |tab| tab.text_color(colors.muted))
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
-                .child(label)
+                .child(icon(source, 16., tint))
+                .child(format!("{marker}{name}"))
                 .child(
+                    // Sulle altre schede compare passandoci sopra.
                     div()
-                        .id(("close-tab", index))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded_sm()
-                        .hover(move |button| button.bg(colors.border))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(editor.clone(), window, cx);
-                        }))
-                        .child("×"),
+                        .when(!active, |close| {
+                            close
+                                .opacity(0.)
+                                .group_hover(group, |close| close.opacity(1.))
+                        })
+                        .child(
+                            icon_button(
+                                ("close-tab", index),
+                                icons::CLOSE,
+                                colors.muted,
+                                18.,
+                                colors,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(editor.clone(), window, cx);
+                                },
+                            )),
+                        ),
                 )
+                .when(active, |tab| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(3.))
+                            .bg(colors.accent),
+                    )
+                })
         });
         let tabs: Vec<_> = tabs.collect();
         div()
+            .id("tabs")
             .flex()
             .flex_none()
-            .h(px(32.))
-            .bg(colors.panel)
+            .h(px(38.))
+            .bg(colors.background)
             .border_b_1()
-            .border_color(colors.border)
-            .child(
-                div()
-                    .id("tabs")
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
-            .children(self.run_controls(cx))
+            .border_color(colors.hover)
+            .overflow_x_scroll()
+            .children(tabs)
     }
 
     pub fn shows_status_bar(&self, cx: &App) -> bool {
@@ -1476,15 +1528,16 @@ impl Workspace {
         let colors = theme::colors(cx);
         let document = &self.editor().read(cx).document;
         let (line, column) = document.cursor_position();
-        let path = document
-            .path()
-            .map_or_else(|| name_of(document), |path| path.display().to_string());
+        let path = document.path().map_or_else(
+            || name_of(document),
+            |path| breadcrumbs(path, self.project(cx).as_deref()),
+        );
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap_4()
-            .h(px(26.))
+            .h(STATUS_HEIGHT)
             .px_3()
             .bg(colors.panel)
             .border_t_1()
@@ -1509,45 +1562,120 @@ impl Workspace {
                     .values()
                     .map(|text| div().flex_none().child(text.clone())),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .child(format!("Riga {line}, colonna {column}")),
-            )
-            .child(div().flex_none().child("UTF-8"))
+            .child(div().flex_none().child(format!("{line}:{column}")))
             .child(div().flex_none().child(document.line_ending().label()))
+            .child(div().flex_none().child("UTF-8"))
     }
 
-    /// Barra in alto: menu e, se serve, titolo e pulsanti della finestra.
-    fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// Barra in alto: menu, progetto, esecuzione e, se serve, pulsanti della finestra.
+    fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let framed = frame::needs_frame(window);
-        let menus = !cfg!(target_os = "macos");
-        if !framed && !menus {
-            return None;
-        }
         let colors = theme::colors(cx);
         let workspace = cx.weak_entity();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(menu_bar::HEIGHT)
-                .pr_2()
-                .bg(colors.panel)
-                .border_b_1()
-                .border_color(colors.border)
-                .when(menus, |bar| bar.child(self.menu_titles(cx)))
-                .when(framed, |bar| {
-                    let title = self.title.clone().into();
-                    bar.child(frame::title(title, window, colors, move |window, cx| {
-                        workspace
-                            .update(cx, |this, cx| this.close_window(window, cx))
-                            .ok();
-                    }))
+        // Come in IntelliJ, una sfumatura ricorda in quale progetto ci si trova.
+        let tint = match self.project(cx) {
+            Some(root) => mix(colors.panel, project_color(&folder_name(&root)), 0.22),
+            None => colors.panel,
+        };
+        let action = |id: &'static str, source, name: &str| {
+            icon_button(id, source, colors.muted, 30., colors)
+                .debug_selector(|| id.into())
+                .tooltip(hint(name.to_owned()))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .h(menu_bar::HEIGHT)
+            .pr_2()
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(tint, 0.),
+                linear_color_stop(colors.panel, 0.6),
+            ))
+            .border_b_1()
+            .border_color(colors.border)
+            .when(!cfg!(target_os = "macos"), |bar| {
+                bar.child(self.menu_titles(cx))
+            })
+            .child(self.project_button(cx))
+            .child(match framed {
+                true => frame::drag_area().into_any_element(),
+                false => div().flex_1().into_any_element(),
+            })
+            .children(self.run_controls(cx))
+            .child(
+                action("search", icons::SEARCH, "Cerca file e azioni").on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(SearchEverywhere), cx)
                 }),
-        )
+            )
+            .child(
+                action("settings", icons::SETTINGS, "Impostazioni")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+            )
+            .when(framed, |bar| {
+                bar.child(frame::controls(window, colors, move |window, cx| {
+                    workspace
+                        .update(cx, |this, cx| this.close_window(window, cx))
+                        .ok();
+                }))
+            })
     }
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into(),
+    )
+}
+
+/// Le iniziali delle prime due parole.
+fn initials(name: &str) -> String {
+    name.split(|letter: char| !letter.is_alphanumeric())
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// Un colore che resta lo stesso a ogni avvio.
+fn project_color(name: &str) -> Rgba {
+    const COLORS: [u32; 8] = [
+        0x3b78d8ff, 0x8a5bd6ff, 0xc0548fff, 0xc4553fff, 0xb5762aff, 0x4f8f3aff, 0x2a8f86ff,
+        0x5a6bd0ff,
+    ];
+    let sum = name.bytes().fold(0u32, |sum, byte| {
+        sum.wrapping_mul(31).wrapping_add(byte.into())
+    });
+    rgba(COLORS[sum as usize % COLORS.len()])
+}
+
+fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    let mix = |from: f32, to: f32| from + (to - from) * amount;
+    Rgba {
+        r: mix(from.r, to.r),
+        g: mix(from.g, to.g),
+        b: mix(from.b, to.b),
+        a: from.a,
+    }
+}
+
+/// Il percorso a partire dal progetto, o completo per i file esterni.
+fn breadcrumbs(path: &Path, project: Option<&Path>) -> String {
+    let inside = project.and_then(|root| Some((root, path.strip_prefix(root).ok()?)));
+    let Some((root, relative)) = inside else {
+        return path.display().to_string();
+    };
+    std::iter::once(folder_name(root))
+        .chain(
+            relative
+                .iter()
+                .map(|part| part.to_string_lossy().into_owned()),
+        )
+        .collect::<Vec<_>>()
+        .join("  ›  ")
 }
 
 fn is_modified(editor: &Entity<Editor>, cx: &App) -> bool {
@@ -1658,7 +1786,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.with_changes_handled(this.all_editors(), window, cx, |_, _, cx| cx.quit());
             }))
-            .children(self.top_bar(window, cx))
+            .child(self.top_bar(window, cx))
             .child(
                 div()
                     .flex()

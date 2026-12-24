@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
@@ -9,7 +10,13 @@ use std::{
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{LineEnding, Movement, file};
+use crate::{
+    LineEnding, Movement, Token, file,
+    syntax::{Language, State},
+};
+
+/// Oltre questa dimensione il testo resta di un solo colore.
+const HIGHLIGHT_LIMIT: usize = 10 * 1024 * 1024;
 
 /// `anchor` resta ferma mentre `head`, il cursore, si muove.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,6 +107,9 @@ pub struct Document {
     title: Option<String>,
     line_ending: LineEnding,
     read_only: bool,
+    /// Stato della sintassi all'inizio di ogni riga già vista. Una modifica cancella
+    /// quelli delle righe successive.
+    syntax: RefCell<Vec<State>>,
 }
 
 fn fingerprint(bytes: &[u8]) -> u64 {
@@ -128,6 +138,7 @@ impl Document {
             title: None,
             line_ending: LineEnding::native(),
             read_only: false,
+            syntax: RefCell::default(),
         }
     }
 
@@ -177,6 +188,7 @@ impl Document {
                 let start = self.line_start(self.line_count() - 1);
                 self.remove(start..self.len());
             }
+            self.forget_syntax(self.len());
             self.rope.insert(self.rope.len_chars(), part);
         }
         if self.len() > limit {
@@ -192,7 +204,39 @@ impl Document {
         });
     }
 
+    /// Le parti da colorare delle righe richieste, secondo il tipo di file.
+    pub fn highlight(&self, lines: Range<usize>) -> Vec<Vec<Token>> {
+        let language = self.path.as_deref().and_then(Language::of);
+        let Some(language) = language.filter(|_| self.len() <= HIGHLIGHT_LIMIT) else {
+            return vec![Vec::new(); lines.len()];
+        };
+        let mut states = self.syntax.borrow_mut();
+        if states.is_empty() {
+            states.push(State::default());
+        }
+        for line in states.len() - 1..lines.start {
+            let (_, next) = language.highlight(&self.line_text(line), states[line]);
+            states.push(next);
+        }
+        lines
+            .map(|line| {
+                let (tokens, next) = language.highlight(&self.line_text(line), states[line]);
+                if states.len() == line + 1 {
+                    states.push(next);
+                }
+                tokens
+            })
+            .collect()
+    }
+
+    /// Da chiamare prima di cambiare il testo da `offset` in poi.
+    fn forget_syntax(&mut self, offset: usize) {
+        let line = self.line_of(offset);
+        self.syntax.get_mut().truncate(line + 1);
+    }
+
     fn remove(&mut self, range: Range<usize>) {
+        self.forget_syntax(range.start);
         let chars = self.rope.byte_to_char(range.start)..self.rope.byte_to_char(range.end);
         self.rope.remove(chars);
         let moved = |offset: usize| match offset {
@@ -242,6 +286,8 @@ impl Document {
         file::write(path, &contents)?;
         self.on_disk = Some(fingerprint(contents.as_bytes()));
         self.path = Some(path.to_owned());
+        // Il nuovo nome può indicare un altro linguaggio.
+        self.syntax.get_mut().clear();
         self.saved_at = Some(self.undo.len());
         Ok(())
     }
@@ -744,6 +790,7 @@ impl Document {
     }
 
     fn splice(&mut self, range: Range<usize>, text: &str) {
+        self.forget_syntax(range.start);
         let start = self.rope.byte_to_char(range.start);
         let end = self.rope.byte_to_char(range.end);
         self.rope.remove(start..end);

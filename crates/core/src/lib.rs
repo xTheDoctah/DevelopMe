@@ -6,8 +6,10 @@ mod display;
 mod document;
 mod file;
 mod movement;
+mod syntax;
 
 pub use display::DisplayLine;
 pub use document::{Document, EditError, EditKind, Selection, TextEdit};
 pub use file::{LineEnding, write as write_file};
 pub use movement::Movement;
+pub use syntax::{Token, TokenKind};

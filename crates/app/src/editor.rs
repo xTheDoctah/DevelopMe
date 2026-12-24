@@ -5,8 +5,8 @@ use std::ops::Range;
 use developme_core::{Document, EditKind, Movement, Selection};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, UTF16Selection,
-    Window, div, point, prelude::*, px,
+    FontFeatures, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
@@ -342,6 +342,7 @@ impl Render for Editor {
         let tab_width = preferences.tab_width;
         div()
             .font_family(settings.editor_font().to_owned())
+            .font_features(FontFeatures::disable_ligatures())
             .text_size(px(preferences.editor_font_size))
             .line_height(preferences.editor_line_height())
             .size_full()

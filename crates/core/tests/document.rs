@@ -1,6 +1,8 @@
 use std::fs;
 
-use developme_core::{Document, EditError, EditKind, LineEnding, Movement, Selection, TextEdit};
+use developme_core::{
+    Document, EditError, EditKind, LineEnding, Movement, Selection, TextEdit, TokenKind,
+};
 
 fn type_text(document: &mut Document, text: &str) {
     for ch in text.chars() {
@@ -291,4 +293,33 @@ fn logs_grow_only_from_the_end() {
         "{:?}",
         log.text()
     );
+}
+
+#[test]
+fn highlighting_follows_edits_above_the_visible_lines() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.rs");
+    std::fs::write(&path, "a\nb\nlet c;\n").unwrap();
+    let mut document = Document::open(&path).unwrap();
+    let kinds = |document: &Document| -> Vec<_> {
+        let tokens = document.highlight(2..3).remove(0);
+        tokens.into_iter().map(|token| token.kind).collect()
+    };
+    assert_eq!(kinds(&document), [TokenKind::Keyword]);
+    document.replace(0..0, "/*", EditKind::Other);
+    assert_eq!(kinds(&document), [TokenKind::Comment]);
+    document.undo();
+    assert_eq!(kinds(&document), [TokenKind::Keyword]);
+    // Senza un tipo di file riconosciuto non si colora nulla.
+    assert!(Document::new("let").highlight(0..1)[0].is_empty());
+}
+
+#[test]
+fn saving_with_another_extension_changes_the_colors() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut document = Document::new("`a\n`\nlet b");
+    document.save_to(&directory.path().join("a.js")).unwrap();
+    assert_eq!(document.highlight(1..3)[1][0].kind, TokenKind::Keyword);
+    document.save_to(&directory.path().join("a.json")).unwrap();
+    assert!(document.highlight(1..3)[1].is_empty());
 }

@@ -1,11 +1,11 @@
 //! Disegna solo le righe visibili, quindi il costo non dipende dalla lunghezza del file.
 
-use std::panic::Location;
+use std::{ops::Range, panic::Location};
 
 use developme_core::{DisplayLine, Document};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, LayoutId, MouseMoveEvent, PaintQuad, Pixels, Point, ShapedLine,
+    InspectorElementId, LayoutId, MouseMoveEvent, PaintQuad, Pixels, Point, Rgba, ShapedLine,
     SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative,
     size,
 };
@@ -226,44 +226,41 @@ fn prepaint(
     let line_height = preferences.editor_line_height();
     let style = window.text_style();
     let font_size = px(preferences.editor_font_size);
-    let shape = |text: String, color: gpui::Rgba, marked: Option<std::ops::Range<usize>>| {
-        let run = TextRun {
-            len: text.len(),
-            font: style.font(),
-            color: color.into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs: Vec<_> = match marked {
-            None => vec![run],
-            Some(marked) => {
-                let underline = UnderlineStyle {
-                    color: Some(run.color),
-                    thickness: px(1.),
-                    wavy: false,
-                };
-                let tail = text.len() - marked.end;
-                [
-                    TextRun {
-                        len: marked.start,
-                        ..run.clone()
-                    },
-                    TextRun {
-                        len: marked.len(),
-                        underline: Some(underline),
-                        ..run.clone()
-                    },
-                    TextRun { len: tail, ..run },
-                ]
-                .into_iter()
-                .filter(|run| run.len > 0)
-                .collect()
+    // I pezzi di testo con il loro colore coprono tutta la riga, in ordine.
+    let shape_pieces = |text: String, pieces: &[(Range<usize>, Rgba)], marked: Range<usize>| {
+        let mut runs = Vec::new();
+        for (piece, color) in pieces {
+            let from = marked.start.clamp(piece.start, piece.end);
+            let to = marked.end.clamp(from, piece.end);
+            for (range, underlined) in [
+                (piece.start..from, false),
+                (from..to, true),
+                (to..piece.end, false),
+            ] {
+                if range.is_empty() {
+                    continue;
+                }
+                runs.push(TextRun {
+                    len: range.len(),
+                    font: style.font(),
+                    color: (*color).into(),
+                    background_color: None,
+                    underline: underlined.then(|| UnderlineStyle {
+                        color: Some((*color).into()),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                });
             }
-        };
+        }
         window
             .text_system()
             .shape_line(SharedString::from(text), font_size, &runs, None)
+    };
+    let shape = |text: String, color: Rgba| {
+        let whole = 0..text.len();
+        shape_pieces(text, &[(whole, color)], 0..0)
     };
 
     let document = &editor.document;
@@ -271,7 +268,7 @@ fn prepaint(
     let digits = line_count.to_string().len().max(3);
     let numbered = editor.gutter && preferences.line_numbers;
     let gutter = if numbered {
-        shape("0".repeat(digits), colors.muted, None).width() + GUTTER_PADDING * 2.
+        shape("0".repeat(digits), colors.muted).width() + GUTTER_PADDING * 2.
     } else {
         GUTTER_PADDING / 2.
     };
@@ -292,7 +289,8 @@ fn prepaint(
     let first_line = editor.scroll_top as usize;
     let last_line = ((editor.scroll_top + rows).ceil() as usize).clamp(first_line + 1, line_count);
     let lines: Vec<_> = (first_line..last_line)
-        .map(|row| {
+        .zip(document.highlight(first_line..last_line))
+        .map(|(row, tokens)| {
             let text = document.line_text(row);
             let display = DisplayLine::new(&text, preferences.tab_width);
             let start = document.line_start(row);
@@ -302,8 +300,18 @@ fn prepaint(
                 (from < to)
                     .then(|| display.to_display(from - start)..display.to_display(to - start))
             });
+            let mut pieces = Vec::with_capacity(tokens.len() * 2 + 1);
+            let mut end = 0;
+            for token in tokens {
+                let from = display.to_display(token.range.start);
+                let to = display.to_display(token.range.end);
+                pieces.push((end..from, colors.text));
+                pieces.push((from..to, colors.token(token.kind)));
+                end = to;
+            }
+            pieces.push((end..display.text.len(), colors.text));
             VisibleLine {
-                shaped: shape(display.text.clone(), colors.text, marked),
+                shaped: shape_pieces(display.text.clone(), &pieces, marked.unwrap_or(0..0)),
                 display,
             }
         })
@@ -386,7 +394,7 @@ fn prepaint(
                 point(text_left + x, layout.row_top(cursor_row)),
                 size(CURSOR_WIDTH, line_height),
             ),
-            colors.accent,
+            colors.text,
         )
     });
     let highlighted = editor.gutter && preferences.highlight_current_line;
@@ -405,9 +413,12 @@ fn prepaint(
             let color = if row == cursor_row {
                 colors.text
             } else {
-                colors.muted
+                Rgba {
+                    a: colors.muted.a * 0.7,
+                    ..colors.muted
+                }
             };
-            shape((row + 1).to_string(), color, None)
+            shape((row + 1).to_string(), color)
         })
         .collect();
 

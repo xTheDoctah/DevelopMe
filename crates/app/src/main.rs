@@ -21,9 +21,10 @@ mod settings_view;
 mod tests;
 mod text_prompt;
 mod theme;
+mod widgets;
 mod workspace;
 
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 
 use developme_plugin_api::{Plugin, PluginHost};
 use developme_plugin_docker::Docker;
@@ -37,6 +38,10 @@ use workspace::Workspace;
 fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
+        let font = include_bytes!("../assets/JetBrainsMono-Regular.otf");
+        if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(font)]) {
+            eprintln!("Font incluso non caricato: {error:#}");
+        }
         let mut settings = Settings::load(settings::default_directory(), cx);
         let plugins = plugins(&mut settings);
         cx.set_global(settings);
@@ -51,7 +56,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1000.), px(700.)),
+                size(px(1200.), px(800.)),
                 cx,
             ))),
             window_min_size: Some(size(px(360.), px(240.))),

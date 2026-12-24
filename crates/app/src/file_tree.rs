@@ -8,9 +8,14 @@ use std::{
 };
 
 use developme_plugin_api::{FileMark, MarkKind};
-use gpui::{Context, EventEmitter, SharedString, Window, div, prelude::*, px, uniform_list};
+use gpui::{
+    Context, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list,
+};
 
-use crate::theme;
+use crate::{
+    icons::{self, icon},
+    theme,
+};
 
 struct Entry {
     path: PathBuf,
@@ -187,7 +192,30 @@ impl Render for FileTree {
             .flex()
             .flex_col()
             .size_full()
-            .child(div().flex_none().px_3().pb_1().truncate().child(name))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .px_3()
+                    .child(icon(icons::CHEVRON_DOWN, 12., colors.muted))
+                    .child(icon(icons::PROJECT, 16., colors.accent))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(colors.muted)
+                            .child(self.root.display().to_string()),
+                    ),
+            )
             .child(
                 uniform_list(
                     "file-tree",
@@ -197,42 +225,51 @@ impl Render for FileTree {
                             .map(|index| {
                                 let entry = &this.entries[index];
                                 let active = this.active.as_ref() == Some(&entry.path);
-                                let marker = match entry.is_directory {
-                                    false => "",
-                                    true if this.expanded.contains(&entry.path) => "▾",
-                                    true => "▸",
+                                let chevron = entry.is_directory.then(|| {
+                                    let open = this.expanded.contains(&entry.path);
+                                    let source = match open {
+                                        true => icons::CHEVRON_DOWN,
+                                        false => icons::CHEVRON_RIGHT,
+                                    };
+                                    icon(source, 12., colors.muted)
+                                });
+                                let (source, tint) = match entry.is_directory {
+                                    true => (icons::PROJECT, colors.muted),
+                                    false => icons::file_icon(&entry.path, colors),
                                 };
                                 let color = colors.mark(this.marks.get(&entry.path).copied());
                                 let selector = format!("tree-{}", entry.name);
                                 div()
                                     .id(index)
                                     .debug_selector(|| selector)
-                                    .flex()
-                                    .items_center()
                                     .h(px(24.))
                                     .w_full()
-                                    .pl(px(8. + entry.depth as f32 * 14.))
-                                    .pr_2()
+                                    .px(px(6.))
                                     .cursor_pointer()
-                                    .when(active, |row| row.bg(colors.selection))
-                                    .hover(move |row| row.bg(colors.hover))
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.click(index, cx)),
                                     )
                                     .child(
                                         div()
-                                            .flex_none()
-                                            .w(px(16.))
-                                            .text_color(colors.muted)
-                                            .child(marker),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(color)
-                                            .child(entry.name.clone()),
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .size_full()
+                                            .pl(px(22. + entry.depth as f32 * 16.))
+                                            .pr_2()
+                                            .rounded(px(4.))
+                                            .hover(move |row| row.bg(colors.hover))
+                                            .when(active, |row| row.bg(colors.selection))
+                                            .child(div().flex_none().w(px(12.)).children(chevron))
+                                            .child(icon(source, 16., tint))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_color(color)
+                                                    .child(entry.name.clone()),
+                                            ),
                                     )
                             })
                             .collect::<Vec<_>>()

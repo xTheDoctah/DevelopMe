@@ -5,7 +5,12 @@ use gpui::{
     SharedString, Window, div, prelude::*, px, relative,
 };
 
-use crate::theme;
+use crate::{
+    commands::OpenFile,
+    icons::{self, icon},
+    theme,
+    widgets::popup,
+};
 
 const MAX_VISIBLE: usize = 10;
 
@@ -133,22 +138,27 @@ impl Render for Palette {
             .take(MAX_VISIBLE)
             .map(|(position, &index)| {
                 let item = &self.items[index];
+                let file = item.action.as_any().downcast_ref::<OpenFile>();
+                let file = file.map(|file| icons::file_icon(&file.path, colors));
                 div()
                     .id(position)
                     .flex()
-                    .justify_between()
-                    .gap_4()
+                    .items_center()
+                    .gap_2()
                     .px_3()
                     .py_1()
-                    .rounded_sm()
+                    .rounded(px(4.))
                     .cursor_pointer()
-                    .when(position == self.selected, |row| row.bg(colors.selection))
                     .hover(|row| row.bg(colors.hover))
+                    .when(position == self.selected, |row| row.bg(colors.selection))
                     .on_click(cx.listener(move |this, _, _, cx| this.confirm(position, cx)))
+                    .children(file.map(|(source, tint)| icon(source, 16., tint)))
                     .child(div().flex_none().child(item.title.clone()))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
+                            .text_right()
                             .truncate()
                             .text_color(colors.muted)
                             .child(item.source.clone()),
@@ -169,28 +179,27 @@ impl Render for Palette {
                 cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed)),
             )
             .child(
-                div()
+                popup(colors)
                     .key_context("Palette")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(px(560.))
+                    .w(px(640.))
                     .max_w(relative(0.9))
-                    .p_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.panel)
-                    .shadow_lg()
+                    .p(px(6.))
                     .child(
                         div()
                             .px_3()
                             .py_2()
+                            .mb_1()
                             .flex()
                             .items_center()
+                            .border_b_1()
+                            .border_color(colors.outline())
+                            .child(div().mr_2().child(icon(icons::SEARCH, 16., colors.muted)))
                             .when(self.query.is_empty(), |input| {
                                 input
-                                    .child(div().w(px(2.)).h(px(18.)).bg(colors.accent))
+                                    .child(div().w(px(2.)).h(px(18.)).bg(colors.text))
                                     .child(
                                         div()
                                             .text_color(colors.muted)
@@ -200,7 +209,7 @@ impl Render for Palette {
                             .when(!self.query.is_empty(), |input| {
                                 input
                                     .child(self.query.clone())
-                                    .child(div().w(px(2.)).h(px(18.)).bg(colors.accent))
+                                    .child(div().w(px(2.)).h(px(18.)).bg(colors.text))
                             }),
                     )
                     .children(rows)

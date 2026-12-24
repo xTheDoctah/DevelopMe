@@ -9,7 +9,11 @@ use gpui::{
     uniform_list,
 };
 
-use crate::{editor::Editor, theme};
+use crate::{
+    editor::Editor,
+    theme,
+    widgets::{self, checkbox, field, primary_button},
+};
 
 pub enum PanelViewEvent {
     Plugin(PanelEvent),
@@ -119,19 +123,8 @@ impl PanelView {
                 let selector = format!("row-{}", row.value);
                 let checkbox = self.is_checked(index).map(|checked| {
                     let selector = format!("check-{}", row.value);
-                    div()
-                        .id(("check", index))
+                    checkbox(("check", index), checked, colors)
                         .debug_selector(|| selector)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(15.))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(colors.muted)
-                        .text_size(px(11.))
-                        .when(checked, |checkbox| checkbox.bg(colors.selection).child("✓"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.toggle(index, cx);
@@ -176,7 +169,7 @@ impl PanelView {
 }
 
 impl Render for PanelView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
         let buttons = self
             .content
@@ -185,19 +178,14 @@ impl Render for PanelView {
             .enumerate()
             .map(|(index, button)| {
                 let selector = format!("button-{}", button.value);
-                div()
-                    .id(("button", index))
+                let make = if index == 0 {
+                    primary_button
+                } else {
+                    widgets::button
+                };
+                make(("button", index), button.title.clone(), colors)
                     .debug_selector(|| selector)
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(colors.border)
-                    .cursor_pointer()
-                    .when(index == 0, |button| button.bg(colors.selection))
-                    .hover(move |button| button.bg(colors.hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.press(index, cx)))
-                    .child(button.title.clone())
             });
         let buttons: Vec<_> = buttons.collect();
         div()
@@ -238,13 +226,7 @@ impl Render for PanelView {
                         .border_color(colors.border)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().text_color(colors.muted).child(label))
-                        .child(
-                            div()
-                                .h(px(90.))
-                                .border_1()
-                                .border_color(colors.border)
-                                .child(self.input.clone()),
-                        ),
+                        .child(field(&self.input, colors, window, cx).h(px(94.))),
                 )
             })
             .when(!buttons.is_empty(), |panel| {

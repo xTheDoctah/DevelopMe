@@ -5,7 +5,13 @@ use gpui::{
     SharedString, Window, div, prelude::*, px, relative,
 };
 
-use crate::{commands::Newline, editor::Editor, settings::Settings, theme};
+use crate::{
+    commands::Newline,
+    editor::Editor,
+    settings::Settings,
+    theme,
+    widgets::{button, field, popup, primary_button},
+};
 
 pub enum TextPromptEvent {
     Dismissed,
@@ -53,21 +59,9 @@ impl Focusable for TextPrompt {
 }
 
 impl Render for TextPrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
         let line_height = cx.global::<Settings>().preferences().editor_line_height();
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded_sm()
-                .border_1()
-                .border_color(colors.border)
-                .cursor_pointer()
-                .hover(move |button| button.bg(colors.hover))
-                .child(label)
-        };
         let confirm = match (self.multiline, cfg!(target_os = "macos")) {
             (false, _) => "Conferma (Invio)",
             (true, false) => "Conferma (Ctrl+Invio)",
@@ -82,18 +76,13 @@ impl Render for TextPrompt {
             .items_start()
             .pt(px(80.))
             .child(
-                div()
+                popup(colors)
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_3()
                     .w(px(600.))
                     .max_w(relative(0.9))
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.panel)
-                    .shadow_lg()
+                    .p_4()
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!self.multiline, |prompt| {
@@ -104,22 +93,19 @@ impl Render for TextPrompt {
                     })
                     .child(self.title.clone())
                     .child(
-                        div()
-                            .h(line_height * if self.multiline { 8. } else { 1. } + px(2.))
-                            .border_1()
-                            .border_color(colors.border)
-                            .child(self.editor.clone()),
+                        field(&self.editor, colors, window, cx)
+                            .h(line_height * if self.multiline { 8. } else { 1. } + px(6.)),
                     )
                     .child(
                         div()
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(button("dismiss", "Annulla (Esc)").on_click(
+                            .child(button("dismiss", "Annulla (Esc)", colors).on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(TextPromptEvent::Dismissed)),
                             ))
                             .child(
-                                button("confirm", confirm)
+                                primary_button("confirm", confirm, colors)
                                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                             ),
                     ),

@@ -12,8 +12,8 @@ use crate::{
     editor::Editor,
     run::{self, RunConfiguration},
     settings::Settings,
-    settings_view::button,
     theme,
+    widgets::{button, field, popup, primary_button},
 };
 
 pub enum RunSettingsEvent {
@@ -193,7 +193,7 @@ impl Focusable for RunSettings {
 }
 
 impl Render for RunSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
         let line_height = cx.global::<Settings>().preferences().editor_line_height();
         let names = self
@@ -220,7 +220,7 @@ impl Render for RunSettings {
                     .child(name)
             });
         let names: Vec<_> = names.collect();
-        let fields = self.fields.iter().enumerate().map(|(index, field)| {
+        let fields = self.fields.iter().enumerate().map(|(index, editor)| {
             let multiline = index == 3;
             div()
                 .flex()
@@ -228,19 +228,16 @@ impl Render for RunSettings {
                 .gap_1()
                 .child(div().text_color(colors.muted).child(LABELS[index]))
                 .child(
-                    div()
+                    field(editor, colors, window, cx)
                         .debug_selector(|| format!("run-field-{index}"))
-                        .h(line_height * if multiline { 5. } else { 1. } + px(2.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .when(!multiline, |field| {
+                        .h(line_height * if multiline { 5. } else { 1. } + px(6.))
+                        .when(!multiline, |input| {
                             // Su una riga sola, Invio conferma.
-                            field.capture_action(cx.listener(|this, _: &Newline, _, cx| {
+                            input.capture_action(cx.listener(|this, _: &Newline, _, cx| {
                                 cx.stop_propagation();
                                 this.save(cx);
                             }))
-                        })
-                        .child(field.clone()),
+                        }),
                 )
         });
         let fields: Vec<_> = fields.collect();
@@ -253,17 +250,12 @@ impl Render for RunSettings {
             .items_center()
             .justify_center()
             .child(
-                div()
+                popup(colors)
                     .flex()
                     .flex_col()
                     .w(px(760.))
                     .max_w(relative(0.94))
                     .max_h(relative(0.94))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.panel)
-                    .shadow_lg()
                     .on_key_down(cx.listener(Self::key_down))
                     .capture_action(cx.listener(|this, _: &Indent, window, cx| {
                         cx.stop_propagation();
@@ -279,6 +271,7 @@ impl Render for RunSettings {
                             .py_2()
                             .border_b_1()
                             .border_color(colors.border)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Configurazioni di esecuzione"),
                     )
                     .child(
@@ -360,8 +353,7 @@ impl Render for RunSettings {
                                 cx.listener(|_, _, _, cx| cx.emit(RunSettingsEvent::Closed)),
                             ))
                             .child(
-                                button("run-save", "Salva", colors)
-                                    .bg(colors.selection)
+                                primary_button("run-save", "Salva", colors)
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
                     ),

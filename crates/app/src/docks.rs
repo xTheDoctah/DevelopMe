@@ -2,24 +2,25 @@
 
 use developme_plugin_api::DockSide;
 use gpui::{
-    AnyElement, AnyView, App, Context, CursorStyle, Div, Entity, MouseButton, MouseMoveEvent,
-    Pixels, Stateful, Subscription, Window, div, prelude::*, px, relative,
+    AnyElement, AnyView, App, Context, CursorStyle, Div, Entity, FontWeight, MouseButton,
+    MouseMoveEvent, Pixels, Stateful, Subscription, Window, div, prelude::*, px, relative,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     commands::{self, MoveTool, OpenFolder},
-    icons::icon,
+    icons::{self, icon},
     palette::PaletteItem,
     panel_view::PanelView,
     theme,
+    widgets::{button, icon_button},
     workspace::Workspace,
 };
 
 pub const PROJECT: &str = "project";
 pub const RUN: &str = "run";
-const STRIPE_WIDTH: Pixels = px(38.);
-const STATUS_HEIGHT: Pixels = px(26.);
+const STRIPE_WIDTH: Pixels = px(40.);
+pub const STATUS_HEIGHT: Pixels = px(28.);
 const MIN_SIZE: f32 = 120.;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,7 +120,7 @@ impl Render for Hint {
             .py_1()
             .rounded_sm()
             .border_1()
-            .border_color(colors.border)
+            .border_color(colors.outline())
             .bg(colors.panel)
             .text_color(colors.text)
             .text_size(px(12.))
@@ -361,7 +362,7 @@ impl Workspace {
             .size(px(30.))
             .rounded_md()
             .cursor_pointer()
-            .when(open, |button| button.bg(colors.selection))
+            .when(open, |button| button.bg(colors.pressed()))
             .hover(move |button| button.bg(colors.hover))
             .tooltip(hint(name))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(&id, window, cx)))
@@ -450,7 +451,10 @@ impl Workspace {
                 .rounded_md()
                 .border_2()
                 .border_color(colors.accent)
-                .bg(colors.selection)
+                .bg(gpui::Rgba {
+                    a: 0.3,
+                    ..colors.accent
+                })
                 .drag_over::<DraggedTool>(move |zone, _, _, _| zone.bg(colors.accent))
                 .on_drop(cx.listener(move |this, dragged: &DraggedTool, window, cx| {
                     this.move_tool(&dragged.id, side, None, window, cx)
@@ -539,25 +543,17 @@ impl Workspace {
                         .flex_none()
                         .items_center()
                         .justify_between()
-                        .h(px(32.))
+                        .h(px(38.))
                         .pl_3()
-                        .pr_1()
-                        .text_color(colors.muted)
+                        .pr_2()
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(tool.title.clone())
                         .child(
-                            div()
-                                .id("hide-tool")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(22.))
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .hover(move |button| button.bg(colors.hover))
+                            icon_button("hide-tool", icons::MINIMIZE, colors.muted, 24., colors)
+                                .tooltip(hint("Nascondi".into()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.toggle_tool(&close_id, window, cx)
-                                }))
-                                .child("–"),
+                                })),
                         ),
                 )
                 .child(div().flex_1().min_h_0().child(content))
@@ -593,17 +589,8 @@ fn no_folder(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
                 .child("Nessuna cartella aperta"),
         )
         .child(
-            div()
-                .id("open-folder")
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .border_1()
-                .border_color(colors.border)
-                .cursor_pointer()
-                .hover(move |button| button.bg(colors.hover))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))
-                .child("Apri cartella…"),
+            button("open-folder", "Apri cartella…", colors)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)),
         )
 }
 

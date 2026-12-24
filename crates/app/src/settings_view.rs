@@ -9,9 +9,10 @@ use gpui::{
 };
 
 use crate::{
-    commands,
+    commands, icons,
     settings::{ImportTarget, Preferences, Settings},
     theme::{self, Colors, Theme},
+    widgets::{button, checkbox, icon_button, popup},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -569,7 +570,7 @@ impl SettingsView {
                                 this.record(record_id.clone(), cx)
                             })),
                     )
-                    .child(div().w(px(74.)).when(assigned, |cell| {
+                    .child(div().w(px(86.)).when(assigned, |cell| {
                         cell.child(button(("unbind", index), "Rimuovi", colors).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.recording = None;
@@ -578,7 +579,7 @@ impl SettingsView {
                             }),
                         ))
                     }))
-                    .child(div().w(px(84.)).when(changed, |cell| {
+                    .child(div().w(px(98.)).when(changed, |cell| {
                         cell.child(button(("reset", index), "Ripristina", colors).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.recording = None;
@@ -616,11 +617,7 @@ fn toggle(
 ) -> gpui::Stateful<gpui::Div> {
     let id = id.into();
     let selector = id.to_string();
-    button(id, if value { "Attivo" } else { "Spento" }, colors)
-        .debug_selector(|| selector)
-        .flex_none()
-        .w(px(90.))
-        .when(value, |button| button.bg(colors.selection))
+    checkbox(id, value, colors).debug_selector(|| selector)
 }
 
 /// Un valore con i pulsanti per diminuirlo e aumentarlo.
@@ -640,6 +637,7 @@ fn stepper<C: FnOnce(&mut Preferences) + 'static>(
             colors,
         )
         .debug_selector(|| selector)
+        .px_0()
         .w(px(26.))
         .on_click(cx.listener(move |this, _, _, cx| this.change(cx, change(step))))
     };
@@ -653,25 +651,6 @@ fn stepper<C: FnOnce(&mut Preferences) + 'static>(
         .child(div().w(px(56.)).flex().justify_center().child(value))
         .child(more)
         .into_any_element()
-}
-
-pub fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    colors: Colors,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .justify_center()
-        .px_2()
-        .py_0p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(colors.border)
-        .cursor_pointer()
-        .hover(move |button| button.bg(colors.hover))
-        .child(label.into())
 }
 
 impl Focusable for SettingsView {
@@ -710,22 +689,17 @@ impl Render for SettingsView {
                 cx.listener(|_, _, _, cx| cx.emit(SettingsClosed)),
             )
             .child(
-                div()
+                popup(colors)
                     .key_context("Settings")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    .w(px(820.))
+                    .w(px(900.))
                     .max_w(relative(0.94))
-                    .h(px(540.))
+                    .h(px(600.))
                     .max_h(relative(0.9))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.panel)
-                    .shadow_lg()
                     .child(
                         div()
                             .flex()
@@ -736,10 +710,20 @@ impl Render for SettingsView {
                             .py_2()
                             .border_b_1()
                             .border_color(colors.border)
-                            .child("Impostazioni")
                             .child(
-                                button("close-settings", "Chiudi", colors)
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsClosed))),
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Impostazioni"),
+                            )
+                            .child(
+                                icon_button(
+                                    "close-settings",
+                                    icons::CLOSE,
+                                    colors.muted,
+                                    24.,
+                                    colors,
+                                )
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsClosed))),
                             ),
                     )
                     .child(
@@ -753,7 +737,7 @@ impl Render for SettingsView {
                                     .flex_col()
                                     .flex_none()
                                     .gap_1()
-                                    .w(px(140.))
+                                    .w(px(180.))
                                     .p_2()
                                     .border_r_1()
                                     .border_color(colors.border)

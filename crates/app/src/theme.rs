@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use developme_core::TokenKind;
 use developme_plugin_api::MarkKind;
 use gpui::{App, Rgba, rgba};
 use serde::Deserialize;
@@ -36,24 +37,78 @@ macro_rules! colors {
     };
 }
 
-// nome: scuro, chiaro (RRGGBBAA)
+// nome: scuro, chiaro (RRGGBBAA). Sono quelli dei temi di IntelliJ IDEA.
 colors! {
-    background: 0x1b1d23ff, 0xffffffff;
-    panel: 0x23262eff, 0xf2f3f5ff;
-    border: 0x343843ff, 0xd5d8deff;
-    text: 0xd7dae0ff, 0x24292fff;
-    muted: 0x8a91a0ff, 0x68707cff;
-    accent: 0x6cb6ffff, 0x0b66d0ff;
-    error: 0xff8080ff, 0xc62828ff;
-    selection: 0x4a90e255, 0x4a90e244;
-    current_line: 0x22252dff, 0xf5f7faff;
-    hover: 0x343843ff, 0xe2e5eaff;
-    added: 0x7fc98bff, 0x1f7a34ff;
-    modified: 0x7ab4ffff, 0x0b57b8ff;
-    conflict: 0xff9e64ff, 0xb5460fff;
+    background: 0x1e1f22ff, 0xffffffff;
+    panel: 0x2b2d30ff, 0xf7f8faff;
+    border: 0x1e1f22ff, 0xebecf0ff;
+    text: 0xdfe1e5ff, 0x1e1f22ff;
+    muted: 0x868a91ff, 0x6c707eff;
+    accent: 0x3574f0ff, 0x3574f0ff;
+    error: 0xf75464ff, 0xdb3b4bff;
+    selection: 0x2e436eff, 0xd4e2ffff;
+    current_line: 0x26282eff, 0xf5f8feff;
+    hover: 0x393b40ff, 0xebecf0ff;
+    added: 0x73bd79ff, 0x208a3cff;
+    modified: 0x70aeffff, 0x2e55a3ff;
+    conflict: 0xe08855ff, 0xb5460fff;
+    keyword: 0xcf8e6dff, 0x0033b3ff;
+    string: 0x6aab73ff, 0x067d17ff;
+    number: 0x2aacb8ff, 0x1750ebff;
+    comment: 0x7a7e85ff, 0x8c8c8cff;
+    function: 0x56a8f5ff, 0x00627aff;
+    constant: 0xc77dbbff, 0x871094ff;
+    annotation: 0xb3ae60ff, 0x9e880dff;
+}
+
+fn brightness(color: Rgba) -> f32 {
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
 }
 
 impl Colors {
+    pub fn is_dark(&self) -> bool {
+        brightness(self.background) < 0.5
+    }
+
+    /// Contorno di campi, pulsanti e finestre. Si vede anche sui temi in cui
+    /// `border` è uguale allo sfondo.
+    pub fn outline(&self) -> Rgba {
+        Rgba {
+            a: 0.2,
+            ..self.text
+        }
+    }
+
+    /// Sfondo di un pulsante premuto o di un pannello aperto.
+    pub fn pressed(&self) -> Rgba {
+        Rgba {
+            a: 0.14,
+            ..self.text
+        }
+    }
+
+    /// Testo leggibile sopra `accent`, che un tema può avere molto chiaro.
+    pub fn on_accent(&self) -> Rgba {
+        if brightness(self.accent) < 0.6 {
+            rgba(0xffffffff)
+        } else {
+            rgba(0x1e1f22ff)
+        }
+    }
+
+    /// Il colore di una parte del codice.
+    pub fn token(&self, kind: TokenKind) -> Rgba {
+        match kind {
+            TokenKind::Keyword => self.keyword,
+            TokenKind::String => self.string,
+            TokenKind::Number => self.number,
+            TokenKind::Comment => self.comment,
+            TokenKind::Function => self.function,
+            TokenKind::Constant => self.constant,
+            TokenKind::Annotation => self.annotation,
+        }
+    }
+
     /// Il colore di un file nell'albero e nei pannelli.
     pub fn mark(&self, kind: Option<MarkKind>) -> Rgba {
         match kind {

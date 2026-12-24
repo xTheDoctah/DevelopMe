@@ -72,7 +72,7 @@ il cursore dal pannello all'editor.
 
 ## Esecuzione
 
-Il selettore accanto alle schede sceglie cosa eseguire. `cargo run`, `cargo test` e gli script di
+Il selettore nella barra in alto sceglie cosa eseguire. `cargo run`, `cargo test` e gli script di
 `package.json` sono riconosciuti da soli; le altre configurazioni (comando, cartella, variabili
 d'ambiente) si creano con la matita e finiscono in `.developme/run.json`, condivisibile con git.
 
@@ -92,6 +92,13 @@ Il pannello Docker (alt+8, cmd+8 su macOS) elenca container e immagini; un clic 
 farne. Se il progetto ha un file Compose compaiono i pulsanti per avviarlo e fermarlo. Usa il
 comando `docker` installato e, finché non apri il pannello, non esegue nulla.
 
+## Colori del codice
+
+Si colorano Rust, JavaScript, TypeScript, Python, Java, Kotlin, Scala, C, C++, C#, Go, Swift, Dart,
+PHP, Ruby, shell, Dockerfile, SQL, HTML, XML, CSS, JSON, TOML, YAML e Markdown. L'editor riconosce
+la forma delle parole, non il loro significato: non distingue, per esempio, un campo da una variabile.
+Oltre i 10 MB il testo resta di un solo colore.
+
 ## Impostazioni
 
 Da File, Impostazioni si regolano interfaccia, editor, font, salvataggio, temi, scorciatoie e
@@ -102,6 +109,9 @@ plugin attivi. Tutto è in `settings.json`, che si apre da Generale e si applica
 File → Impostazioni → Temi → Carica tema da file. Un tema è un file JSON come
 [`examples/themes/oceano.json`](examples/themes/oceano.json). I colori che non elenchi
 vengono dal tema scuro, o da quello chiaro con `"appearance": "light"`.
+
+I due temi inclusi riprendono i colori di IntelliJ IDEA. Il codice usa JetBrains Mono, incluso
+nell'app con licenza [OFL](crates/app/assets/JetBrainsMono-OFL.txt); si cambia da Impostazioni, Editor.
 
 Preferenze, temi caricati e sessione stanno nella cartella `developme` dentro quella di
 configurazione del sistema (`~/.config` su Linux).

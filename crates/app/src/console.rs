@@ -10,6 +10,7 @@ use crate::{
     icons::{self, icon},
     process::{self, Running, StreamEvent},
     theme,
+    widgets::icon_button,
 };
 
 /// Oltre, si perde l'output più vecchio.
@@ -265,10 +266,12 @@ impl Render for ConsoleView {
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .px_2()
-                .rounded_sm()
+                .h(px(26.))
+                .pl_2()
+                .pr_1()
+                .rounded(px(4.))
                 .cursor_pointer()
-                .when(index == self.active, |tab| tab.bg(colors.selection))
+                .when(index == self.active, |tab| tab.bg(colors.pressed()))
                 .hover(move |tab| tab.bg(colors.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active = index;
@@ -277,16 +280,17 @@ impl Render for ConsoleView {
                 .child(div().size(px(7.)).rounded_full().bg(color))
                 .child(SharedString::from(console.spec.title.clone()))
                 .child(
-                    div()
-                        .id(("close-console", index))
-                        .px_1()
-                        .rounded_sm()
-                        .hover(move |button| button.bg(colors.border))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close(index, window, cx);
-                        }))
-                        .child("×"),
+                    icon_button(
+                        ("close-console", index),
+                        icons::CLOSE,
+                        colors.muted,
+                        18.,
+                        colors,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close(index, window, cx);
+                    })),
                 )
         });
         let tabs: Vec<_> = tabs.collect();
