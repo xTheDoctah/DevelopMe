@@ -1,13 +1,17 @@
 //! Contenuto della finestra: progetto, schede, file, plugin e barra di stato.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use developme_core::{Document, TextEdit};
-use developme_plugin_api::{Action as PluginAction, DocumentSnapshot, Event, PluginHost};
+use developme_plugin_api::{
+    Action as PluginAction, Choice, DocumentSnapshot, Event, FileMark, PluginHost, Process,
+    Response,
+};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, PromptButton,
     PromptLevel, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
@@ -19,8 +23,10 @@ use crate::{
     file_tree::{FileTree, FileTreeEvent, project_files},
     frame, menu_bar,
     palette::{Palette, PaletteEvent, PaletteItem},
+    process,
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
+    text_prompt::{TextPrompt, TextPromptEvent},
     theme,
 };
 
@@ -45,7 +51,11 @@ pub struct Workspace {
     pub open_menu: Option<usize>,
     pub palette: Option<(Entity<Palette>, Subscription)>,
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
+    pub prompt: Option<(Entity<TextPrompt>, Subscription)>,
     plugins: PluginHost,
+    /// Testi fissi nella barra di stato, per plugin.
+    plugin_status: BTreeMap<String, String>,
+    file_marks: BTreeMap<String, Vec<FileMark>>,
     message: Option<Message>,
     /// Una finestra di dialogo è aperta: non aprirne altre.
     prompting: bool,
@@ -79,6 +89,8 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_tree(cx);
+                this.reload_files(window, cx);
+                this.emit(Event::WindowActivated, &this.editor().clone(), window, cx);
             }
         });
 
@@ -90,7 +102,10 @@ impl Workspace {
             open_menu: None,
             palette: None,
             settings: None,
+            prompt: None,
             plugins,
+            plugin_status: BTreeMap::new(),
+            file_marks: BTreeMap::new(),
             message: None,
             prompting: false,
             title: String::new(),
@@ -114,6 +129,11 @@ impl Workspace {
 
     pub fn editor(&self) -> &Entity<Editor> {
         &self.tabs[self.active].editor
+    }
+
+    #[cfg(test)]
+    pub fn status_of(&self, plugin: &str) -> Option<&str> {
+        self.plugin_status.get(plugin).map(String::as_str)
     }
 
     #[cfg(test)]
@@ -511,12 +531,25 @@ impl Workspace {
         self.tree = Some((tree, subscription));
         self.sidebar_visible = true;
         self.keeps_session = true;
+        self.emit(Event::ProjectChanged, &self.editor().clone(), window, cx);
         cx.notify();
     }
 
     fn refresh_tree(&self, cx: &mut Context<Self>) {
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.refresh(cx));
+        }
+    }
+
+    /// Aggiorna i documenti senza modifiche se il file è cambiato sul disco.
+    fn reload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for editor in self.all_editors() {
+            editor.update(cx, |editor, cx| {
+                // Un file sparito o illeggibile resta com'era nell'editor.
+                if editor.document.reload().unwrap_or(false) {
+                    editor.changed(window, cx);
+                }
+            });
         }
     }
 
@@ -564,12 +597,21 @@ impl Workspace {
 
     // --- Plugin ---
 
-    fn snapshot(editor: &Entity<Editor>, cx: &App) -> DocumentSnapshot {
+    fn snapshot(&self, editor: &Entity<Editor>, cx: &App) -> DocumentSnapshot {
         let document = &editor.read(cx).document;
         DocumentSnapshot {
             path: document.path().map(Path::to_owned),
             text: document.text(),
             selection: document.selection().range(),
+            project: self
+                .tree
+                .as_ref()
+                .map(|(tree, _)| tree.read(cx).root().to_owned()),
+            unsaved_files: self
+                .tabs
+                .iter()
+                .filter(|tab| is_modified(&tab.editor, cx))
+                .count(),
         }
     }
 
@@ -585,9 +627,10 @@ impl Workspace {
         }
         // Fuori da `self` durante la chiamata, perché le risposte modificano `self`.
         let mut plugins = std::mem::take(&mut self.plugins);
-        plugins.emit(event, Self::snapshot(editor, cx), |manifest, response| {
-            self.apply(&manifest.name, response, editor, window, cx);
-            Self::snapshot(editor, cx)
+        let snapshot = self.snapshot(editor, cx);
+        plugins.emit(event, snapshot, |manifest, response| {
+            self.apply(&manifest.id, response, editor, window, cx);
+            self.snapshot(editor, cx)
         });
         self.plugins = plugins;
     }
@@ -599,7 +642,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let editor = self.editor().clone();
-        let snapshot = Self::snapshot(&editor, cx);
+        let snapshot = self.snapshot(&editor, cx);
         let response = self
             .plugins
             .run_command(&action.plugin, &action.command, &snapshot);
@@ -626,6 +669,36 @@ impl Workspace {
             match action {
                 PluginAction::Edit { range, text } => edits.push(TextEdit { range, text }),
                 PluginAction::ShowMessage(text) => self.show(text, false, cx),
+                PluginAction::SetStatus(Some(text)) => {
+                    self.plugin_status.insert(plugin.to_owned(), text);
+                    cx.notify();
+                }
+                PluginAction::SetStatus(None) => {
+                    self.plugin_status.remove(plugin);
+                    cx.notify();
+                }
+                PluginAction::SetFileMarks(marks) => {
+                    self.file_marks.insert(plugin.to_owned(), marks);
+                    self.update_marks(cx);
+                }
+                PluginAction::OpenText { title, text } => self.open_text(&title, &text, window, cx),
+                PluginAction::ReloadFiles => {
+                    self.reload_files(window, cx);
+                    self.refresh_tree(cx);
+                }
+                PluginAction::RunProcess(process) => {
+                    self.run_process(plugin.to_owned(), process, window, cx)
+                }
+                PluginAction::AskText {
+                    title,
+                    multiline,
+                    callback,
+                } => self.ask_text(plugin.to_owned(), title, multiline, callback, window, cx),
+                PluginAction::Choose {
+                    title,
+                    choices,
+                    callback,
+                } => self.choose(plugin, title, choices, &callback, window, cx),
             }
         }
         if edits.is_empty() {
@@ -641,12 +714,124 @@ impl Workspace {
         }
     }
 
+    fn update_marks(&self, cx: &mut Context<Self>) {
+        if let Some((tree, _)) = &self.tree {
+            tree.update(cx, |tree, cx| {
+                tree.set_marks(self.file_marks.values().flatten(), cx)
+            });
+        }
+    }
+
+    /// Riusa la scheda con lo stesso titolo, se l'utente non l'ha modificata.
+    fn open_text(&mut self, title: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let document = Document::with_title(title, text);
+        let existing = self.tabs.iter().position(|tab| {
+            let open = &tab.editor.read(cx).document;
+            open.path().is_none() && open.title() == Some(title) && !open.is_modified()
+        });
+        match existing {
+            Some(index) => {
+                self.tabs[index]
+                    .editor
+                    .update(cx, |editor, cx| editor.set_document(document, window, cx));
+                self.activate(index, window, cx);
+            }
+            None => self.add_tab(document, window, cx),
+        }
+    }
+
+    fn run_process(
+        &mut self,
+        plugin: String,
+        process: Process,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let callback = process.callback.clone();
+            let running = cx
+                .background_executor()
+                .spawn(async move { process::run(&process) });
+            let response = Response::Process(running.await);
+            this.update_in(cx, |this, window, cx| {
+                this.respond(&plugin, &callback, response, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn respond(
+        &mut self,
+        plugin: &str,
+        callback: &str,
+        response: Response,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor().clone();
+        let snapshot = self.snapshot(&editor, cx);
+        let response = self.plugins.respond(plugin, callback, response, &snapshot);
+        self.apply(plugin, response, &editor, window, cx);
+    }
+
+    fn ask_text(
+        &mut self,
+        plugin: String,
+        title: String,
+        multiline: bool,
+        callback: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_overlays(window, cx);
+        let prompt = cx.new(|cx| TextPrompt::new(title, multiline, cx));
+        window.focus(&prompt.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &prompt,
+            window,
+            move |this, _, event: &TextPromptEvent, window, cx| {
+                this.close_overlays(window, cx);
+                if let TextPromptEvent::Confirmed(text) = event {
+                    this.respond(&plugin, &callback, Response::Text(text.clone()), window, cx);
+                }
+            },
+        );
+        self.prompt = Some((prompt, subscription));
+    }
+
+    fn choose(
+        &mut self,
+        plugin: &str,
+        title: String,
+        choices: Vec<Choice>,
+        callback: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = choices
+            .into_iter()
+            .map(|choice| PaletteItem {
+                title: choice.title.into(),
+                source: choice.detail.into(),
+                action: Box::new(AnswerPlugin {
+                    plugin: plugin.to_owned(),
+                    callback: callback.to_owned(),
+                    text: choice.value,
+                }),
+            })
+            .collect();
+        self.close_overlays(window, cx);
+        self.show_palette(items, title, window, cx);
+    }
+
     // --- Palette e impostazioni ---
 
     /// Chiude ciò che copre l'editor e gli ridà il focus.
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.settings = None;
+        self.prompt = None;
         self.open_menu = None;
         window.focus(&self.editor().focus_handle(cx), cx);
         cx.notify();
@@ -731,6 +916,16 @@ impl Workspace {
                 action: command.action.boxed_clone(),
             })
             .collect();
+        Some(self.show_palette(items, placeholder, window, cx))
+    }
+
+    fn show_palette(
+        &mut self,
+        items: Vec<PaletteItem>,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> WeakEntity<Palette> {
         let palette = cx.new(|cx| Palette::new(items, placeholder, cx));
         window.focus(&palette.focus_handle(cx), cx);
         let subscription = cx.subscribe_in(
@@ -745,7 +940,7 @@ impl Workspace {
         );
         let weak = palette.downgrade();
         self.palette = Some((palette, subscription));
-        Some(weak)
+        weak
     }
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -829,7 +1024,7 @@ impl Workspace {
         let (line, column) = document.cursor_position();
         let path = document
             .path()
-            .map_or("Senza titolo".into(), |path| path.display().to_string());
+            .map_or_else(|| name_of(document), |path| path.display().to_string());
         div()
             .flex()
             .flex_none()
@@ -855,6 +1050,11 @@ impl Workspace {
                     .child(message.text.clone()),
                 None => div().flex_1().min_w_0().truncate().child(path),
             })
+            .children(
+                self.plugin_status
+                    .values()
+                    .map(|text| div().flex_none().child(text.clone())),
+            )
             .child(
                 div()
                     .flex_none()
@@ -904,9 +1104,9 @@ fn name_of(document: &Document) -> String {
     document
         .path()
         .and_then(Path::file_name)
-        .map_or("Senza titolo".into(), |name| {
-            name.to_string_lossy().into_owned()
-        })
+        .map(|name| name.to_string_lossy().into_owned())
+        .or_else(|| document.title().map(str::to_owned))
+        .unwrap_or_else(|| "Senza titolo".into())
 }
 
 /// Riconosce lo stesso file anche attraverso collegamenti simbolici.
@@ -950,6 +1150,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseFolder, window, cx| {
                 this.tree = None;
                 this.document_changed(window, cx);
+                this.emit(Event::ProjectChanged, &this.editor().clone(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
                 this.save(this.editor().clone(), false, window, cx).detach();
@@ -976,6 +1177,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::run_plugin_command))
+            .on_action(cx.listener(|this, answer: &AnswerPlugin, window, cx| {
+                let response = Response::Text(answer.text.clone());
+                this.respond(&answer.plugin, &answer.callback, response, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.with_changes_handled(this.all_editors(), window, cx, |_, _, cx| cx.quit());
             }))
@@ -1004,6 +1209,7 @@ impl Render for Workspace {
             .child(self.status_bar(cx))
             .children(self.menu_dropdown(cx))
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
+            .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
             .when(framed, |root| root.children(frame::resize_handles(window)))
     }

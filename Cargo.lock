@@ -1229,6 +1229,7 @@ version = "0.1.0"
 dependencies = [
  "developme-core",
  "developme-plugin-api",
+ "developme-plugin-git",
  "developme-plugin-text-tools",
  "dirs 7.0.0",
  "gpui",
@@ -1254,6 +1255,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "developme-plugin-git"
+version = "0.1.0"
+dependencies = [
+ "developme-plugin-api",
 ]
 
 [[package]]

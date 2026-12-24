@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fmt};
 
-use crate::{API_VERSION, Action, Command, DocumentSnapshot, Event, Manifest, Plugin};
+use crate::{API_VERSION, Action, Command, DocumentSnapshot, Event, Manifest, Plugin, Response};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
@@ -95,6 +95,23 @@ impl PluginHost {
         }
         plugin
             .run_command(command, document)
+            .map_err(|error| format!("{}: {error}", manifest.name))
+    }
+
+    pub fn respond(
+        &mut self,
+        plugin: &str,
+        callback: &str,
+        response: Response,
+        document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let (manifest, plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|(manifest, _)| manifest.id == plugin)
+            .ok_or_else(|| format!("plugin sconosciuto: {plugin}"))?;
+        plugin
+            .on_response(callback, response, document)
             .map_err(|error| format!("{}: {error}", manifest.name))
     }
 

@@ -2,11 +2,12 @@
 
 use std::{
     cmp::Reverse,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
 };
 
+use developme_plugin_api::{FileMark, MarkKind};
 use gpui::{Context, EventEmitter, SharedString, Window, div, prelude::*, px, uniform_list};
 
 use crate::theme;
@@ -29,6 +30,8 @@ pub struct FileTree {
     entries: Vec<Entry>,
     /// Il file aperto nell'editor, evidenziato.
     active: Option<PathBuf>,
+    /// Contrassegni dei plugin. Una cartella ha il più importante dei suoi file.
+    marks: HashMap<PathBuf, MarkKind>,
 }
 
 impl EventEmitter<FileTreeEvent> for FileTree {}
@@ -42,6 +45,7 @@ impl FileTree {
             expanded: BTreeSet::new(),
             entries,
             active: None,
+            marks: HashMap::new(),
         })
     }
 
@@ -54,6 +58,26 @@ impl FileTree {
             self.active = path.map(Path::to_owned);
             cx.notify();
         }
+    }
+
+    pub fn set_marks<'a>(
+        &mut self,
+        marks: impl Iterator<Item = &'a FileMark>,
+        cx: &mut Context<Self>,
+    ) {
+        self.marks.clear();
+        for mark in marks {
+            for path in mark.path.ancestors().take_while(|path| *path != self.root) {
+                let kind = self.marks.entry(path.to_owned()).or_insert(mark.kind);
+                *kind = mark.kind.max(*kind);
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn mark(&self, path: &Path) -> Option<MarkKind> {
+        self.marks.get(path).copied()
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -191,6 +215,12 @@ impl Render for FileTree {
                                     true if this.expanded.contains(&entry.path) => "▾",
                                     true => "▸",
                                 };
+                                let color = match this.marks.get(&entry.path) {
+                                    None => colors.text,
+                                    Some(MarkKind::Added) => colors.added,
+                                    Some(MarkKind::Modified) => colors.modified,
+                                    Some(MarkKind::Conflict) => colors.conflict,
+                                };
                                 let selector = format!("tree-{}", entry.name);
                                 div()
                                     .id(index)
@@ -219,6 +249,7 @@ impl Render for FileTree {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
+                                            .text_color(color)
                                             .child(entry.name.clone()),
                                     )
                             })

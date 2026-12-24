@@ -1,12 +1,14 @@
 use std::{fs, path::Path};
 
 use developme_core::EditKind;
-use developme_plugin_api::{API_VERSION, Action, DocumentSnapshot, Event, Manifest, Plugin};
+use developme_plugin_api::{
+    API_VERSION, Action, DocumentSnapshot, Event, Manifest, MarkKind, Plugin,
+};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, rgb};
 use tempfile::TempDir;
 
 use super::*;
-use crate::theme::Theme;
+use crate::{commands::RunPluginCommand, theme::Theme};
 
 fn open<'a>(
     path: Option<&Path>,
@@ -299,6 +301,94 @@ fn double_shift_finds_files_and_actions(cx: &mut TestAppContext) {
     assert!(!is_open(cx));
 }
 
+fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(arguments)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[gpui::test]
+fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let root = project.path();
+    git(root, &["init", "--quiet", "--initial-branch=main"]);
+    // Indipendente dalla configurazione git di chi esegue i test.
+    for (key, value) in [
+        ("user.name", "Prova"),
+        ("user.email", "prova@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", "nessuno"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+    fs::create_dir(root.join("src")).unwrap();
+    let file = root.join("src/a.txt");
+    fs::write(&file, "uno\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "--message=primo"]);
+    git(root, &["branch", "altro"]);
+
+    let (workspace, cx) = open(Some(root), plugins(), &config, cx);
+    cx.run_until_parked();
+    let status = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.status_of("git").map(str::to_owned)
+        })
+    };
+    assert_eq!(status(cx).unwrap(), "git: main");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_path(&file, false, window, cx)
+    });
+    cx.simulate_input("x");
+    press("plugin.git.commit", cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.prompt.is_none()));
+    press("file.save-all", cx);
+    cx.run_until_parked();
+    assert_eq!(status(cx).unwrap(), "git: main · 1 file modificato");
+    workspace.read_with(cx, |workspace, cx| {
+        let tree = workspace.tree.as_ref().unwrap().0.read(cx);
+        assert_eq!(tree.mark(&file), Some(MarkKind::Modified));
+        assert_eq!(tree.mark(&root.join("src")), Some(MarkKind::Modified));
+    });
+
+    press("plugin.git.commit", cx);
+    cx.simulate_input("secondo");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("corpo");
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        git(root, &["log", "-1", "--format=%B"]).trim(),
+        "secondo\n\ncorpo"
+    );
+    assert_eq!(status(cx).unwrap(), "git: main");
+    assert_eq!(text(&workspace, cx), "xuno\n");
+
+    // Cambiando ramo, il file aperto torna alla versione di quel ramo.
+    cx.update(|window, cx| {
+        let command = RunPluginCommand {
+            plugin: "git".into(),
+            command: "switch".into(),
+        };
+        window.dispatch_action(Box::new(command), cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("a l t enter");
+    cx.run_until_parked();
+    assert_eq!(status(cx).unwrap(), "git: altro");
+    assert_eq!(text(&workspace, cx), "uno\n");
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn top_menu_runs_commands_on_the_editor(cx: &mut TestAppContext) {
@@ -475,7 +565,8 @@ impl Plugin for FinalNewline {
 fn plugins_can_edit_before_saving(cx: &mut TestAppContext) {
     let (config, directory) = (temporary(), temporary());
     let path = directory.path().join("a.txt");
-    fs::write(&path, "a").unwrap();
+    // Con un a capo già presente il tipo di a capo non dipende dal sistema.
+    fs::write(&path, "x\na").unwrap();
     let mut host = PluginHost::default();
     host.register(Box::new(FinalNewline)).unwrap();
     let (workspace, cx) = open(Some(&path), host, &config, cx);
@@ -485,5 +576,5 @@ fn plugins_can_edit_before_saving(cx: &mut TestAppContext) {
         });
     });
     press("file.save-all", cx);
-    assert_eq!(fs::read_to_string(&path).unwrap(), "ba\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "bx\na\n");
 }

@@ -26,19 +26,23 @@ pub struct Palette {
     items: Vec<PaletteItem>,
     query: String,
     selected: usize,
-    placeholder: &'static str,
+    placeholder: SharedString,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn new(items: Vec<PaletteItem>, placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        items: Vec<PaletteItem>,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             focus: cx.focus_handle(),
             items,
             query: String::new(),
             selected: 0,
-            placeholder,
+            placeholder: placeholder.into(),
         }
     }
 
@@ -187,7 +191,11 @@ impl Render for Palette {
                             .when(self.query.is_empty(), |input| {
                                 input
                                     .child(div().w(px(2.)).h(px(18.)).bg(colors.accent))
-                                    .child(div().text_color(colors.muted).child(self.placeholder))
+                                    .child(
+                                        div()
+                                            .text_color(colors.muted)
+                                            .child(self.placeholder.clone()),
+                                    )
                             })
                             .when(!self.query.is_empty(), |input| {
                                 input

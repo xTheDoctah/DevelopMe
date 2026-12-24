@@ -5,8 +5,12 @@ use gpui::{Context, MouseButton, Pixels, Window, div, prelude::*, px};
 use crate::{commands, theme, workspace::Workspace};
 
 pub const HEIGHT: Pixels = px(36.);
-const TITLE_WIDTH: Pixels = px(82.);
 const LEFT: Pixels = px(6.);
+
+/// Stima per caratteri: serve a mettere ogni menu sotto il suo titolo.
+fn title_width(title: &str) -> Pixels {
+    px(26. + 7.5 * title.chars().count() as f32)
+}
 
 impl Workspace {
     pub fn menu_titles(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -21,10 +25,11 @@ impl Workspace {
             .pl(LEFT)
             .children(titles.into_iter().enumerate().map(|(index, title)| {
                 let open = self.open_menu == Some(index);
+                let selector = format!("menu-{title}");
                 div()
-                    .id(title)
-                    .debug_selector(|| format!("menu-{title}"))
-                    .w(TITLE_WIDTH)
+                    .id(("menu", index))
+                    .debug_selector(|| selector)
+                    .w(title_width(&title))
                     .h(px(26.))
                     .flex()
                     .items_center()
@@ -55,7 +60,12 @@ impl Workspace {
     pub fn menu_dropdown(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let index = self.open_menu?;
         let colors = theme::colors(cx);
-        let (_, commands) = commands::menus(cx).into_iter().nth(index)?;
+        let mut menus = commands::menus(cx);
+        let left = menus
+            .iter()
+            .take(index)
+            .fold(LEFT, |left, (title, _)| left + title_width(title));
+        let (_, commands) = (index < menus.len()).then(|| menus.swap_remove(index))?;
         let items: Vec<_> = commands
             .into_iter()
             .map(|command| {
@@ -119,7 +129,7 @@ impl Workspace {
                     div()
                         .absolute()
                         .top_0()
-                        .left(LEFT + TITLE_WIDTH * index as f32)
+                        .left(left)
                         .min_w(px(250.))
                         .p_1()
                         .rounded_md()

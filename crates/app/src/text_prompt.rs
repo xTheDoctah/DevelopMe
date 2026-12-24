@@ -1,0 +1,128 @@
+//! Richiesta di un testo, per esempio un messaggio di commit.
+
+use developme_core::Document;
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    SharedString, Window, div, prelude::*, px, relative,
+};
+
+use crate::{commands::Newline, editor::Editor, theme};
+
+pub enum TextPromptEvent {
+    Dismissed,
+    Confirmed(String),
+}
+
+pub struct TextPrompt {
+    title: SharedString,
+    multiline: bool,
+    editor: Entity<Editor>,
+}
+
+impl EventEmitter<TextPromptEvent> for TextPrompt {}
+
+impl TextPrompt {
+    pub fn new(title: String, multiline: bool, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| Editor::new(Document::default(), cx));
+        Self {
+            title: title.into(),
+            multiline,
+            editor,
+        }
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).document.text();
+        cx.emit(TextPromptEvent::Confirmed(text));
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" => cx.emit(TextPromptEvent::Dismissed),
+            "enter" if keystroke.modifiers.secondary(cx) => self.confirm(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Focusable for TextPrompt {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.focus_handle(cx)
+    }
+}
+
+impl Render for TextPrompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(colors.border)
+                .cursor_pointer()
+                .hover(move |button| button.bg(colors.hover))
+                .child(label)
+        };
+        let confirm = match (self.multiline, cfg!(target_os = "macos")) {
+            (false, _) => "Conferma (Invio)",
+            (true, false) => "Conferma (Ctrl+Invio)",
+            (true, true) => "Conferma (Cmd+Invio)",
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(80.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w(px(600.))
+                    .max_w(relative(0.9))
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel)
+                    .shadow_lg()
+                    .on_key_down(cx.listener(Self::key_down))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(!self.multiline, |prompt| {
+                        prompt.capture_action(cx.listener(|this, _: &Newline, _, cx| {
+                            cx.stop_propagation();
+                            this.confirm(cx);
+                        }))
+                    })
+                    .child(self.title.clone())
+                    .child(
+                        div()
+                            .h(px(if self.multiline { 170. } else { 23. }))
+                            .border_1()
+                            .border_color(colors.border)
+                            .child(self.editor.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(button("dismiss", "Annulla (Esc)").on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(TextPromptEvent::Dismissed)),
+                            ))
+                            .child(
+                                button("confirm", confirm)
+                                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                            ),
+                    ),
+            )
+    }
+}

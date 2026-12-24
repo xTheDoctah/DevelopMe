@@ -50,6 +50,9 @@ colors! {
     selection: 0x4a90e255, 0x4a90e244;
     current_line: 0x22252dff, 0xf5f7faff;
     hover: 0x343843ff, 0xe2e5eaff;
+    added: 0x7fc98bff, 0x1f7a34ff;
+    modified: 0x7ab4ffff, 0x0b57b8ff;
+    conflict: 0xff9e64ff, 0xb5460fff;
 }
 
 #[derive(Debug, Clone, PartialEq)]

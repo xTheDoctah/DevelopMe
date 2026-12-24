@@ -92,6 +92,8 @@ pub struct Document {
     /// Profondità di `undo` che corrisponde al file su disco.
     saved_at: Option<usize>,
     path: Option<PathBuf>,
+    /// Nome da mostrare se manca il percorso.
+    title: Option<String>,
     line_ending: LineEnding,
 }
 
@@ -111,6 +113,7 @@ impl Document {
             redo: Vec::new(),
             saved_at: Some(0),
             path: None,
+            title: None,
             line_ending: LineEnding::native(),
         }
     }
@@ -130,6 +133,33 @@ impl Document {
             path: Some(path.to_owned()),
             ..Self::default()
         }
+    }
+
+    /// Un testo generato, che non nasce da un file.
+    pub fn with_title(title: &str, text: &str) -> Self {
+        Self {
+            title: Some(title.to_owned()),
+            ..Self::new(text)
+        }
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Rilegge il file se è cambiato sul disco. Non tocca un documento modificato.
+    pub fn reload(&mut self) -> io::Result<bool> {
+        let Some(path) = self.path.clone().filter(|_| !self.is_modified()) else {
+            return Ok(false);
+        };
+        let new = Self::open(&path)?;
+        if new.rope == self.rope && new.line_ending == self.line_ending {
+            return Ok(false);
+        }
+        let selection = self.selection;
+        *self = new;
+        self.set_selection(selection);
+        Ok(true)
     }
 
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {

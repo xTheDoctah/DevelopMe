@@ -82,6 +82,15 @@ pub struct OpenFile {
     pub path: std::path::PathBuf,
 }
 
+/// La risposta dell'utente a una domanda di un plugin.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct AnswerPlugin {
+    pub plugin: String,
+    pub callback: String,
+    pub text: String,
+}
+
 const EDITOR: Option<&str> = Some("Editor");
 
 pub struct Command {
@@ -89,7 +98,7 @@ pub struct Command {
     pub id: String,
     pub title: String,
     pub group: String,
-    default_keys: Option<&'static str>,
+    default_keys: Option<String>,
     context: Option<&'static str>,
     pub action: Box<dyn Action>,
 }
@@ -115,7 +124,7 @@ fn builtin() -> Vec<Command> {
             id: id.into(),
             title: title.into(),
             group: group.into(),
-            default_keys: if mac { mac_keys } else { keys },
+            default_keys: if mac { mac_keys } else { keys }.map(str::to_owned),
             context: if group == "Modifica" { EDITOR } else { None },
             action,
         });
@@ -422,7 +431,7 @@ pub fn init(plugins: &PluginHost, cx: &mut App) {
         id: format!("plugin.{}.{}", manifest.id, command.id),
         title: command.title.clone(),
         group: manifest.name.clone(),
-        default_keys: None,
+        default_keys: command.default_keys.clone(),
         context: EDITOR,
         action: Box::new(RunPluginCommand {
             plugin: manifest.id.clone(),
@@ -486,7 +495,7 @@ fn binding(
 }
 
 /// Titolo e voci di ogni menu; `None` è un separatore.
-pub fn menus(cx: &App) -> Vec<(&'static str, Vec<Option<&Command>>)> {
+pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
     const LAYOUT: [(&str, &[&str]); 3] = [
         (
             "File",
@@ -540,23 +549,25 @@ pub fn menus(cx: &App) -> Vec<(&'static str, Vec<Option<&Command>>)> {
     let mut menus: Vec<_> = LAYOUT
         .into_iter()
         .map(|(title, ids)| {
-            let items = ids
+            let items: Vec<_> = ids
                 .iter()
                 .map(|id| match *id {
                     "-" => None,
                     id => Some(commands.iter().find(|command| command.id == id).expect(id)),
                 })
                 .collect();
-            (title, items)
+            (title.to_owned(), items)
         })
         .collect();
-    let plugins: Vec<_> = commands
+    // Un menu per ogni plugin che ha comandi.
+    for command in commands
         .iter()
         .filter(|command| command.id.starts_with("plugin."))
-        .map(Some)
-        .collect();
-    if !plugins.is_empty() {
-        menus.push(("Strumenti", plugins));
+    {
+        match menus.last_mut() {
+            Some((title, items)) if *title == command.group => items.push(Some(command)),
+            _ => menus.push((command.group.clone(), vec![Some(command)])),
+        }
     }
     menus
 }
@@ -565,7 +576,7 @@ pub fn menus(cx: &App) -> Vec<(&'static str, Vec<Option<&Command>>)> {
 pub fn keys_of(command: &Command, cx: &App) -> Option<String> {
     match cx.global::<Settings>().keybinding(&command.id) {
         Some(keys) => keys.map(str::to_owned),
-        None => command.default_keys.map(str::to_owned),
+        None => command.default_keys.clone(),
     }
 }
 
@@ -600,9 +611,9 @@ pub fn reset(id: &str, cx: &mut App) -> Result<(), String> {
     let default = all(cx)
         .iter()
         .find(|command| command.id == id)
-        .and_then(|c| c.default_keys);
+        .and_then(|command| command.default_keys.clone());
     if let Some(keys) = default {
-        check_free(id, keys, cx)?;
+        check_free(id, &keys, cx)?;
     }
     cx.global_mut::<Settings>().reset_keybinding(id)?;
     apply(cx);

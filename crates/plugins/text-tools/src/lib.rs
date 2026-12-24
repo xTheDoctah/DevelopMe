@@ -11,6 +11,7 @@ impl Plugin for TextTools {
         let command = |id: &str, title: &str| Command {
             id: id.into(),
             title: title.into(),
+            default_keys: None,
         };
         Manifest {
             api_version: API_VERSION,
@@ -113,6 +114,8 @@ mod tests {
             path: None,
             text: text.into(),
             selection,
+            project: None,
+            unsaved_files: 0,
         };
         let mut result = text.to_owned();
         for action in TextTools.run_command(command, &document)?.into_iter().rev() {

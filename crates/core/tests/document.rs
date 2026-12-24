@@ -236,3 +236,23 @@ fn line_operations() {
     document.delete_lines();
     assert_eq!(document.text(), "");
 }
+
+#[test]
+fn reload_takes_external_changes_but_never_drops_edits() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.txt");
+    fs::write(&path, "uno\ndue").unwrap();
+    let mut document = Document::open(&path).unwrap();
+    document.set_selection(Selection::cursor(7));
+    assert!(!document.reload().unwrap());
+    fs::write(&path, "tre").unwrap();
+    assert!(document.reload().unwrap());
+    assert_eq!(document.text(), "tre");
+    assert_eq!(document.selection(), Selection::cursor(3));
+    assert!(!document.is_modified());
+
+    document.insert("!", EditKind::Typing);
+    fs::write(&path, "altro").unwrap();
+    assert!(!document.reload().unwrap());
+    assert_eq!(document.text(), "tre!");
+}

@@ -8,16 +8,19 @@ mod file_tree;
 mod frame;
 mod menu_bar;
 mod palette;
+mod process;
 mod settings;
 mod settings_view;
 #[cfg(test)]
 mod tests;
+mod text_prompt;
 mod theme;
 mod workspace;
 
 use std::path::PathBuf;
 
-use developme_plugin_api::PluginHost;
+use developme_plugin_api::{Plugin, PluginHost};
+use developme_plugin_git::Git;
 use developme_plugin_text_tools::TextTools;
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
@@ -67,8 +70,11 @@ fn main() {
 /// I plugin inclusi. Un caricatore esterno (per esempio WASM) si aggancia qui.
 fn plugins() -> PluginHost {
     let mut host = PluginHost::default();
-    if let Err(error) = host.register(Box::new(TextTools)) {
-        eprintln!("{error}");
+    let included: [Box<dyn Plugin>; 2] = [Box::new(Git::default()), Box::new(TextTools)];
+    for plugin in included {
+        if let Err(error) = host.register(plugin) {
+            eprintln!("{error}");
+        }
     }
     host
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/plugin-api", "crates/plugins/text-tools", "crates/app"]
+members = ["crates/core", "crates/plugin-api", "crates/plugins/git", "crates/plugins/text-tools", "crates/app"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 developme-core = { path = "crates/core" }
 developme-plugin-api = { path = "crates/plugin-api" }
+developme-plugin-git = { path = "crates/plugins/git" }
 developme-plugin-text-tools = { path = "crates/plugins/text-tools" }
 dirs = "7"
 gpui = "0.3.0"

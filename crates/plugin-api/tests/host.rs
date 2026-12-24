@@ -27,6 +27,7 @@ impl Plugin for Fake {
                 .map(|id| Command {
                     id: (*id).into(),
                     title: (*id).into(),
+                    default_keys: None,
                 })
                 .collect(),
         }
@@ -50,6 +51,8 @@ fn snapshot(text: &str) -> DocumentSnapshot {
         path: None,
         text: text.into(),
         selection: 0..0,
+        project: None,
+        unsaved_files: 0,
     }
 }
 

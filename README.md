@@ -38,6 +38,21 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Sposta riga | alt+shift+↑, alt+shift+↓ | uguale |
 | Nuova riga sotto | shift+Invio | uguale |
 
+## Git
+
+È un plugin incluso e usa il comando `git` installato, con la tua configurazione. I comandi
+sono nel menu Git. La barra di stato mostra ramo e modifiche, l'albero colora i file cambiati.
+
+| Azione | Linux e Windows | macOS |
+|---|---|---|
+| Commit | ctrl+K | cmd+K |
+| Push, con conferma | ctrl+shift+K | cmd+shift+K |
+| Aggiorna progetto (pull) | ctrl+T | cmd+T |
+| Aggiungi file a git | ctrl+alt+A | cmd+alt+A |
+
+Il commit prende i file in staging. Se non ce ne sono, prende tutti quelli già tracciati e
+modificati. I file nuovi vanno prima aggiunti.
+
 ## Temi
 
 File → Impostazioni → Temi → Carica tema da file. Un tema è un file JSON come
@@ -53,6 +68,7 @@ configurazione del sistema (`~/.config` su Linux).
 |---|---|
 | `crates/core` | Testo, cursore, annulla, file. Nessuna dipendenza dalla UI |
 | `crates/plugin-api` | Contratto dei plugin e `PluginHost` |
+| `crates/plugins/git` | Integrazione con git |
 | `crates/plugins/text-tools` | Plugin di esempio |
 | `crates/app` | Finestra, progetto, schede, menu, impostazioni |
 
@@ -62,9 +78,11 @@ Un plugin implementa il trait `Plugin`. Riceve una copia del documento e restitu
 azioni; l'editor le controlla e le applica come un solo passo di annullamento.
 
 - `manifest` dichiara nome e comandi, che compaiono da soli nella palette,
-  nel menu Strumenti e tra le scorciatoie.
+  in un menu proprio e tra le scorciatoie.
 - `run_command` esegue un comando.
 - `on_event` reagisce a apertura, salvataggio imminente e salvataggio avvenuto.
+- `on_response` riceve l'esito di ciò che il plugin ha chiesto: eseguire un programma in
+  background, un testo o una scelta dell'utente.
 
 Parti da `crates/plugins/text-tools` e registra il plugin in `plugins()`, dentro
 `crates/app/src/main.rs`.
