@@ -9,8 +9,8 @@ use std::{
 
 use developme_core::{Document, TextEdit};
 use developme_plugin_api::{
-    Action as PluginAction, Choice, DocumentSnapshot, Event, FileMark, PluginHost, Process,
-    Response,
+    Action as PluginAction, Choice, DockSide, DocumentSnapshot, Event, FileMark, PanelEvent,
+    PluginHost, Process, Response,
 };
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, PromptButton,
@@ -19,10 +19,12 @@ use gpui::{
 
 use crate::{
     commands::{self, *},
+    docks::{Layout, PROJECT, Tool},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
     frame, menu_bar,
     palette::{Palette, PaletteEvent, PaletteItem},
+    panel_view::{PanelView, PanelViewEvent},
     process,
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
@@ -47,7 +49,10 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     pub tree: Option<(Entity<FileTree>, Subscription)>,
-    sidebar_visible: bool,
+    pub tools: Vec<Tool>,
+    pub layout: Layout,
+    /// Il lato di cui si sta trascinando il bordo.
+    pub resizing: Option<DockSide>,
     pub open_menu: Option<usize>,
     pub palette: Option<(Entity<Palette>, Subscription)>,
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
@@ -88,17 +93,42 @@ impl Workspace {
         // Altri programmi possono aver creato o tolto file nel frattempo.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.refresh_tree(cx);
-                this.reload_files(window, cx);
-                this.emit(Event::WindowActivated, &this.editor().clone(), window, cx);
+                this.refresh_all(window, cx);
             }
         });
+
+        let mut tools = vec![Tool {
+            id: PROJECT.into(),
+            title: "Progetto".into(),
+            side: DockSide::Left,
+            panel: None,
+        }];
+        for (manifest, panel) in plugins.panels() {
+            let view = cx.new(PanelView::new);
+            let (plugin, id) = (manifest.id.clone(), panel.id.clone());
+            let subscription = cx.subscribe_in(&view, window, {
+                move |this: &mut Self, _, event: &PanelViewEvent, window, cx| match event {
+                    PanelViewEvent::Plugin(event) => {
+                        this.panel_event(&plugin, &id, event.clone(), window, cx)
+                    }
+                    PanelViewEvent::Leave => this.close_overlays(window, cx),
+                }
+            });
+            tools.push(Tool {
+                id: format!("{}.{}", manifest.id, panel.id),
+                title: panel.title.clone(),
+                side: panel.side,
+                panel: Some((view, subscription)),
+            });
+        }
 
         let mut this = Self {
             tabs: Vec::new(),
             active: 0,
             tree: None,
-            sidebar_visible: true,
+            tools,
+            layout: Layout::default(),
+            resizing: None,
             open_menu: None,
             palette: None,
             settings: None,
@@ -115,7 +145,11 @@ impl Workspace {
         this.add_tab(Document::default(), window, cx);
         match path {
             Some(path) if path.is_dir() => this.show_folder(&path, window, cx),
-            Some(path) => this.open_path(&path, true, window, cx),
+            Some(path) => {
+                // Per un file solo il pannello del progetto occuperebbe spazio inutile.
+                this.layout.dock_mut(DockSide::Left).open = None;
+                this.open_path(&path, true, window, cx)
+            }
             None => this.restore_session(window, cx),
         }
         this.keeps_session = this.keeps_session || this.tree.is_some();
@@ -529,7 +563,6 @@ impl Workspace {
             },
         );
         self.tree = Some((tree, subscription));
-        self.sidebar_visible = true;
         self.keeps_session = true;
         self.emit(Event::ProjectChanged, &self.editor().clone(), window, cx);
         cx.notify();
@@ -539,6 +572,13 @@ impl Workspace {
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.refresh(cx));
         }
+    }
+
+    /// Riallinea tutto a ciò che è successo fuori dall'editor.
+    pub fn refresh_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_tree(cx);
+        self.reload_files(window, cx);
+        self.emit(Event::WindowActivated, &self.editor().clone(), window, cx);
     }
 
     /// Aggiorna i documenti senza modifiche se il file è cambiato sul disco.
@@ -556,6 +596,7 @@ impl Workspace {
     fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keeps_session = true;
         let session = cx.global::<Settings>().session();
+        self.layout = session.layout;
         // File e cartelle spariti dall'ultima volta si ignorano.
         if let Some(folder) = session.folder.filter(|folder| folder.is_dir()) {
             self.show_folder(&folder, window, cx);
@@ -572,7 +613,7 @@ impl Workspace {
         self.keeps_session = true;
     }
 
-    fn save_session(&mut self, cx: &mut Context<Self>) {
+    pub fn save_session(&mut self, cx: &mut Context<Self>) {
         if !self.keeps_session {
             return;
         }
@@ -589,6 +630,7 @@ impl Workspace {
             folder,
             files,
             active,
+            layout: self.layout.clone(),
         };
         if let Err(error) = cx.global::<Settings>().save_session(&session) {
             self.show(format!("Sessione non salvata: {error}"), true, cx);
@@ -682,6 +724,20 @@ impl Workspace {
                     self.update_marks(cx);
                 }
                 PluginAction::OpenText { title, text } => self.open_text(&title, &text, window, cx),
+                PluginAction::OpenFile(path) => self.open_path(&path, false, window, cx),
+                PluginAction::SetPanel { panel, content } => {
+                    if let Some(view) = self.panel(plugin, &panel) {
+                        view.update(cx, |view, cx| view.set_content(content, window, cx));
+                    }
+                }
+                PluginAction::ShowPanel(panel) => {
+                    self.open_tool(&format!("{plugin}.{panel}"), window, cx)
+                }
+                PluginAction::ClearPanelInput(panel) => {
+                    if let Some(view) = self.panel(plugin, &panel) {
+                        view.update(cx, |view, cx| view.clear_input(window, cx));
+                    }
+                }
                 PluginAction::ReloadFiles => {
                     self.reload_files(window, cx);
                     self.refresh_tree(cx);
@@ -712,6 +768,26 @@ impl Workspace {
         if let Err(error) = result {
             self.show(format!("{plugin}: {error}"), true, cx);
         }
+    }
+
+    fn panel(&self, plugin: &str, panel: &str) -> Option<Entity<PanelView>> {
+        let id = format!("{plugin}.{panel}");
+        let tool = self.tools.iter().find(|tool| tool.id == id)?;
+        tool.panel.as_ref().map(|(view, _)| view.clone())
+    }
+
+    fn panel_event(
+        &mut self,
+        plugin: &str,
+        panel: &str,
+        event: PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor().clone();
+        let snapshot = self.snapshot(&editor, cx);
+        let response = self.plugins.panel_event(plugin, panel, event, &snapshot);
+        self.apply(plugin, response, &editor, window, cx);
     }
 
     fn update_marks(&self, cx: &mut Context<Self>) {
@@ -828,7 +904,7 @@ impl Workspace {
     // --- Palette e impostazioni ---
 
     /// Chiude ciò che copre l'editor e gli ridà il focus.
-    fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.settings = None;
         self.prompt = None;
@@ -1144,6 +1220,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
                 this.ask_path(true, window, cx, |this, path, window, cx| {
                     this.show_folder(path, window, cx);
+                    this.open_tool(PROJECT, window, cx);
                     this.document_changed(window, cx);
                 })
             }))
@@ -1166,9 +1243,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.cycle_tab(this.tabs.len() - 1, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar_visible = !this.sidebar_visible;
-                cx.notify();
+            .on_action(cx.listener(|this, action: &ToggleTool, window, cx| {
+                this.toggle_tool(&action.id, window, cx)
             }))
             .on_action(cx.listener(|this, action: &OpenFile, window, cx| {
                 this.open_path(&action.path, false, window, cx)
@@ -1190,20 +1266,36 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(
-                        self.tree
-                            .as_ref()
-                            .filter(|_| self.sidebar_visible)
-                            .map(|(tree, _)| tree.clone()),
-                    )
+                    .child(self.tool_stripe(cx))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(self.tab_bar(cx))
-                            .child(div().flex_1().min_h_0().child(self.editor().clone())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .children(self.dock(DockSide::Left, window, cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(self.tab_bar(cx))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .child(self.editor().clone()),
+                                            ),
+                                    )
+                                    .children(self.dock(DockSide::Right, window, cx)),
+                            )
+                            .children(self.dock(DockSide::Bottom, window, cx)),
                     ),
             )
             .child(self.status_bar(cx))
@@ -1211,6 +1303,7 @@ impl Render for Workspace {
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
+            .children(self.resize_overlay(cx))
             .when(framed, |root| root.children(frame::resize_handles(window)))
     }
 }

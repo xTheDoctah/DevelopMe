@@ -4,6 +4,8 @@ use developme_plugin_api::MarkKind;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
+    /// Ultimo commit. `None` in un repository vuoto.
+    pub head: Option<String>,
     /// `None` se HEAD non è su un ramo.
     pub branch: Option<String>,
     pub upstream: Option<String>,
@@ -16,9 +18,9 @@ pub struct Status {
 pub struct ChangedFile {
     /// Relativo alla radice del repository.
     pub path: String,
+    /// Nome precedente di un file rinominato.
+    pub original: Option<String>,
     pub kind: ChangeKind,
-    /// C'è qualcosa nell'indice, pronto per il commit.
-    pub staged: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,10 +66,13 @@ impl Status {
                 "2" => {
                     status.push_change(rest, 8);
                     // Il nome precedente occupa un record a parte.
-                    records.next();
+                    let original = records.next().map(str::to_owned);
+                    if let Some(file) = status.files.last_mut() {
+                        file.original = original;
+                    }
                 }
-                "u" => status.push(rest.splitn(10, ' ').last(), ChangeKind::Conflict, false),
-                "?" => status.push(Some(rest), ChangeKind::Untracked, false),
+                "u" => status.push(rest.splitn(10, ' ').last(), ChangeKind::Conflict),
+                "?" => status.push(Some(rest), ChangeKind::Untracked),
                 _ => {}
             }
         }
@@ -76,6 +81,8 @@ impl Status {
 
     fn parse_header(&mut self, header: &str) {
         match header.split_once(' ') {
+            Some(("branch.oid", "(initial)")) => {}
+            Some(("branch.oid", oid)) => self.head = Some(oid.to_owned()),
             Some(("branch.head", "(detached)")) => {}
             Some(("branch.head", name)) => self.branch = Some(name.to_owned()),
             Some(("branch.upstream", name)) => self.upstream = Some(name.to_owned()),
@@ -105,19 +112,15 @@ impl Status {
             ('A', _) => ChangeKind::Added,
             _ => ChangeKind::Modified,
         };
-        self.push(
-            record.splitn(fields + 1, ' ').nth(fields),
-            kind,
-            index != '.',
-        );
+        self.push(record.splitn(fields + 1, ' ').nth(fields), kind);
     }
 
-    fn push(&mut self, path: Option<&str>, kind: ChangeKind, staged: bool) {
+    fn push(&mut self, path: Option<&str>, kind: ChangeKind) {
         if let Some(path) = path {
             self.files.push(ChangedFile {
                 path: path.to_owned(),
+                original: None,
                 kind,
-                staged,
             });
         }
     }
@@ -137,7 +140,7 @@ impl Status {
     }
 }
 
-pub fn files(count: usize) -> String {
+fn files(count: usize) -> String {
     match count {
         1 => "1 file modificato".into(),
         _ => format!("{count} file modificati"),
@@ -173,17 +176,17 @@ mod tests {
         let files: Vec<_> = status
             .files
             .iter()
-            .map(|file| (file.path.as_str(), file.kind, file.staged))
+            .map(|file| (file.path.as_str(), file.kind, file.original.as_deref()))
             .collect();
         assert_eq!(
             files,
             [
-                ("src/con spazi.rs", ChangeKind::Modified, false),
-                ("nuovo.rs", ChangeKind::Added, true),
-                ("via.rs", ChangeKind::Deleted, false),
-                ("dopo.rs", ChangeKind::Modified, true),
-                ("lite.rs", ChangeKind::Conflict, false),
-                ("appunti di oggi.txt", ChangeKind::Untracked, false),
+                ("src/con spazi.rs", ChangeKind::Modified, None),
+                ("nuovo.rs", ChangeKind::Added, None),
+                ("via.rs", ChangeKind::Deleted, None),
+                ("dopo.rs", ChangeKind::Modified, Some("prima.rs")),
+                ("lite.rs", ChangeKind::Conflict, None),
+                ("appunti di oggi.txt", ChangeKind::Untracked, None),
             ]
         );
         assert_eq!(status.summary(), "git: main ↑2 ↓1 · 6 file modificati");

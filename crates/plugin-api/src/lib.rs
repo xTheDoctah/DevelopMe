@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use host::{PluginHost, RegisterError};
 
 /// Aumenta a ogni modifica incompatibile di questo crate.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -23,6 +23,66 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub commands: Vec<Command>,
+    pub panels: Vec<Panel>,
+}
+
+/// Un pannello agganciato a un lato della finestra.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panel {
+    /// Unico dentro il plugin.
+    pub id: String,
+    pub title: String,
+    pub side: DockSide,
+    /// Scorciatoia che lo mostra o lo nasconde.
+    pub default_keys: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockSide {
+    Left,
+    Right,
+    Bottom,
+}
+
+/// Cosa mostra un pannello. Lo disegna l'editor, con il tema dell'utente.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelContent {
+    pub rows: Vec<PanelRow>,
+    /// Testo mostrato se non ci sono righe.
+    pub empty: String,
+    /// Etichetta del campo di testo, se serve.
+    pub input: Option<String>,
+    /// Ctrl+Invio nel campo di testo equivale al primo.
+    pub buttons: Vec<PanelButton>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelRow {
+    /// Identifica la riga negli eventi.
+    pub value: String,
+    pub title: String,
+    pub detail: String,
+    pub mark: Option<MarkKind>,
+    /// Se presente la riga ha una casella, con questo valore iniziale.
+    pub checked: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelButton {
+    pub value: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PanelEvent {
+    RowActivated(String),
+    ButtonPressed {
+        button: String,
+        /// Contenuto del campo di testo.
+        input: String,
+        /// Valori delle righe con la casella attiva.
+        checked: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +138,14 @@ pub enum Action {
         title: String,
         text: String,
     },
+    OpenFile(PathBuf),
+    SetPanel {
+        panel: String,
+        content: PanelContent,
+    },
+    /// Apre un pannello e porta il cursore nel suo campo di testo.
+    ShowPanel(String),
+    ClearPanelInput(String),
     /// Rilegge dal disco i file aperti che non hanno modifiche.
     ReloadFiles,
     /// Esegue un programma in background, poi chiama `on_response` con
@@ -164,6 +232,15 @@ pub trait Plugin {
         &mut self,
         _callback: &str,
         _response: Response,
+        _document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        Ok(Vec::new())
+    }
+
+    fn on_panel(
+        &mut self,
+        _panel: &str,
+        _event: PanelEvent,
         _document: &DocumentSnapshot,
     ) -> Result<Vec<Action>, String> {
         Ok(Vec::new())

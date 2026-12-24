@@ -47,7 +47,6 @@ actions!(
         CloseTab,
         NextTab,
         PreviousTab,
-        ToggleSidebar,
         CommandPalette,
         SearchEverywhere,
         OpenSettings,
@@ -74,6 +73,12 @@ pub struct MovePage {
 pub struct RunPluginCommand {
     pub plugin: String,
     pub command: String,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ToggleTool {
+    pub id: String,
 }
 
 #[derive(Clone, PartialEq, Action)]
@@ -331,12 +336,14 @@ fn builtin() -> Vec<Command> {
         Box::new(CommandPalette),
     );
     add(
-        "view.sidebar",
-        "Mostra o nascondi progetto",
+        "view.project",
+        "Pannello Progetto",
         "Vista",
         Some("alt-1"),
         Some("cmd-1"),
-        Box::new(ToggleSidebar),
+        Box::new(ToggleTool {
+            id: crate::docks::PROJECT.into(),
+        }),
     );
     add(
         "view.next-tab",
@@ -436,6 +443,16 @@ pub fn init(plugins: &PluginHost, cx: &mut App) {
         action: Box::new(RunPluginCommand {
             plugin: manifest.id.clone(),
             command: command.id.clone(),
+        }),
+    }));
+    commands.extend(plugins.panels().map(|(manifest, panel)| Command {
+        id: format!("panel.{}.{}", manifest.id, panel.id),
+        title: format!("Pannello {}", panel.title),
+        group: "Vista".into(),
+        default_keys: panel.default_keys.clone(),
+        context: None,
+        action: Box::new(ToggleTool {
+            id: format!("{}.{}", manifest.id, panel.id),
         }),
     }));
     cx.set_global(Registry(commands));
@@ -539,7 +556,7 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "view.search-everywhere",
                 "view.palette",
                 "-",
-                "view.sidebar",
+                "view.project",
                 "view.next-tab",
                 "view.previous-tab",
             ],
@@ -559,6 +576,17 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
             (title.to_owned(), items)
         })
         .collect();
+    let panels: Vec<_> = commands
+        .iter()
+        .filter(|command| command.id.starts_with("panel."))
+        .map(Some)
+        .collect();
+    if let Some((_, view)) = menus.last_mut()
+        && !panels.is_empty()
+    {
+        view.push(None);
+        view.extend(panels);
+    }
     // Un menu per ogni plugin che ha comandi.
     for command in commands
         .iter()

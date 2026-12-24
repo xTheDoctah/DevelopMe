@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod docks;
 mod editor;
 mod editor_element;
 mod file_tree;
 mod frame;
 mod menu_bar;
 mod palette;
+mod panel_view;
 mod process;
 mod settings;
 mod settings_view;

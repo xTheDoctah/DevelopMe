@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use developme_plugin_api::MarkKind;
 use gpui::{App, Rgba, rgba};
 use serde::Deserialize;
 
@@ -53,6 +54,18 @@ colors! {
     added: 0x7fc98bff, 0x1f7a34ff;
     modified: 0x7ab4ffff, 0x0b57b8ff;
     conflict: 0xff9e64ff, 0xb5460fff;
+}
+
+impl Colors {
+    /// Il colore di un file nell'albero e nei pannelli.
+    pub fn mark(&self, kind: Option<MarkKind>) -> Rgba {
+        match kind {
+            None => self.text,
+            Some(MarkKind::Added) => self.added,
+            Some(MarkKind::Modified) => self.modified,
+            Some(MarkKind::Conflict) => self.conflict,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -186,21 +186,8 @@ impl Render for FileTree {
         div()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(240.))
-            .h_full()
-            .bg(colors.panel)
-            .border_r_1()
-            .border_color(colors.border)
-            .child(
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_2()
-                    .truncate()
-                    .text_color(colors.muted)
-                    .child(name),
-            )
+            .size_full()
+            .child(div().flex_none().px_3().pb_1().truncate().child(name))
             .child(
                 uniform_list(
                     "file-tree",
@@ -215,12 +202,7 @@ impl Render for FileTree {
                                     true if this.expanded.contains(&entry.path) => "▾",
                                     true => "▸",
                                 };
-                                let color = match this.marks.get(&entry.path) {
-                                    None => colors.text,
-                                    Some(MarkKind::Added) => colors.added,
-                                    Some(MarkKind::Modified) => colors.modified,
-                                    Some(MarkKind::Conflict) => colors.conflict,
-                                };
+                                let color = colors.mark(this.marks.get(&entry.path).copied());
                                 let selector = format!("tree-{}", entry.name);
                                 div()
                                     .id(index)

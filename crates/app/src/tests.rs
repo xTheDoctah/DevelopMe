@@ -4,7 +4,7 @@ use developme_core::EditKind;
 use developme_plugin_api::{
     API_VERSION, Action, DocumentSnapshot, Event, Manifest, MarkKind, Plugin,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, rgb};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb};
 use tempfile::TempDir;
 
 use super::*;
@@ -350,8 +350,6 @@ fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext
         workspace.open_path(&file, false, window, cx)
     });
     cx.simulate_input("x");
-    press("plugin.git.commit", cx);
-    assert!(workspace.read_with(cx, |workspace, _| workspace.prompt.is_none()));
     press("file.save-all", cx);
     cx.run_until_parked();
     assert_eq!(status(cx).unwrap(), "git: main · 1 file modificato");
@@ -361,7 +359,14 @@ fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext
         assert_eq!(tree.mark(&root.join("src")), Some(MarkKind::Modified));
     });
 
+    // Il file nuovo resta fuori finché non lo si sceglie.
+    fs::write(root.join("nuovo.txt"), "nuovo").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.refresh_all(window, cx)
+    });
+    cx.run_until_parked();
     press("plugin.git.commit", cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.is_tool_open("git.commit")));
     cx.simulate_input("secondo");
     cx.simulate_keystrokes("enter enter");
     cx.simulate_input("corpo");
@@ -370,6 +375,17 @@ fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext
     assert_eq!(
         git(root, &["log", "-1", "--format=%B"]).trim(),
         "secondo\n\ncorpo"
+    );
+    assert_eq!(git(root, &["status", "--porcelain"]).trim(), "?? nuovo.txt");
+    assert_eq!(status(cx).unwrap(), "git: main · 1 file modificato");
+    click("check-nuovo.txt", cx);
+    press("plugin.git.commit", cx);
+    cx.simulate_input("terzo");
+    click("button-commit", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        git(root, &["show", "--name-only", "--format=%s"]).trim(),
+        "terzo\n\nnuovo.txt"
     );
     assert_eq!(status(cx).unwrap(), "git: main");
     assert_eq!(text(&workspace, cx), "xuno\n");
@@ -387,6 +403,40 @@ fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(status(cx).unwrap(), "git: altro");
     assert_eq!(text(&workspace, cx), "uno\n");
+}
+
+#[gpui::test]
+fn panels_toggle_resize_and_are_remembered(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    {
+        let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+        let is_open = |id: &str, cx: &VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.is_tool_open(id))
+        };
+        assert!(is_open("project", cx));
+        // Sullo stesso lato si sostituiscono, su lati diversi convivono.
+        click("tool-git.commit", cx);
+        assert!(is_open("git.commit", cx) && !is_open("project", cx));
+        press("panel.git.history", cx);
+        assert!(is_open("git.commit", cx) && is_open("git.history", cx));
+        press("view.project", cx);
+        press("view.project", cx);
+        assert!(!is_open("project", cx));
+        press("view.project", cx);
+
+        let edge = cx.debug_bounds("resize-left").unwrap().center();
+        let target = edge + point(px(100.), px(0.));
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        let moved = cx.debug_bounds("resize-left").unwrap().center();
+        assert!((moved.x - target.x).abs() < px(4.), "{moved:?} {target:?}");
+    }
+    let (workspace, cx) = open(None, plugins(), &config, cx);
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.is_tool_open("project") && workspace.is_tool_open("git.history")
+    }));
+    assert!(cx.debug_bounds("resize-left").unwrap().center().x > px(400.));
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -538,6 +588,7 @@ impl Plugin for FinalNewline {
             name: "A capo finale".into(),
             version: "1.0.0".into(),
             commands: Vec::new(),
+            panels: Vec::new(),
         }
     }
 

@@ -8,11 +8,12 @@ mod status;
 use std::path::{Path, PathBuf};
 
 use developme_plugin_api::{
-    API_VERSION, Action, Choice, Command, DocumentSnapshot, Event, FileMark, Manifest, Plugin,
-    Process, ProcessOutput, Response,
+    API_VERSION, Action, Choice, Command, DockSide, DocumentSnapshot, Event, FileMark, Manifest,
+    Panel, PanelButton, PanelContent, PanelEvent, PanelRow, Plugin, Process, ProcessOutput,
+    Response,
 };
 
-use status::{ChangeKind, Status, files};
+use status::{ChangeKind, Status};
 
 type Actions = Result<Vec<Action>, String>;
 
@@ -22,11 +23,21 @@ pub struct Git {
     /// Cambia con `directory`, per scartare le risposte sul progetto precedente.
     generation: usize,
     repository: Option<Repository>,
+    pending: Option<PendingCommit>,
+}
+
+/// Un commit in preparazione: prima vanno aggiunti i file nuovi scelti.
+struct PendingCommit {
+    message: String,
+    arguments: Vec<String>,
+    push: bool,
 }
 
 struct Repository {
     root: PathBuf,
     status: Status,
+    /// Commit a cui si riferisce la cronologia mostrata.
+    history_head: Option<String>,
 }
 
 impl Plugin for Git {
@@ -36,16 +47,31 @@ impl Plugin for Git {
             title: title.into(),
             default_keys: keys.map(str::to_owned),
         };
+        // La keymap di IntelliJ: Alt+0 e Alt+9, o Cmd su macOS.
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "alt"
+        };
+        let panel = |id: &str, title: &str, side, key| Panel {
+            id: id.into(),
+            title: title.into(),
+            side,
+            default_keys: Some(format!("{modifier}-{key}")),
+        };
         Manifest {
             api_version: API_VERSION,
             id: "git".into(),
             name: "Git".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            panels: vec![
+                panel("commit", "Commit", DockSide::Left, 0),
+                panel("history", "Cronologia", DockSide::Bottom, 9),
+            ],
             commands: vec![
                 command("commit", "Commit…", Some("secondary-k")),
                 command("push", "Push…", Some("secondary-shift-k")),
                 command("pull", "Aggiorna progetto (pull)", Some("secondary-t")),
-                command("changes", "Mostra modifiche…", None),
                 command("diff", "Confronta file con l'ultimo commit", None),
                 command("add", "Aggiungi file a git", Some("secondary-alt-a")),
                 command("switch", "Cambia ramo…", None),
@@ -82,41 +108,14 @@ impl Plugin for Git {
             .ok_or("questa cartella non è in un repository git")?;
         let status = &repository.status;
         // Lavorerebbero sul contenuto vecchio, o cambierebbero i file sotto l'editor.
-        if matches!(command, "commit" | "pull" | "switch") && document.unsaved_files > 0 {
-            return Err("ci sono file non salvati: salvali prima di continuare".into());
+        if matches!(command, "pull" | "switch") {
+            check_saved(document)?;
         }
         match command {
-            "commit" => {
-                let staged = status.files.iter().filter(|file| file.staged).count();
-                let tracked = status
-                    .files
-                    .iter()
-                    .filter(|file| file.kind != ChangeKind::Untracked)
-                    .count();
-                if status
-                    .files
-                    .iter()
-                    .any(|file| file.kind == ChangeKind::Conflict)
-                {
-                    return Err("risolvi prima i conflitti".into());
-                }
-                let (content, callback) = match (staged, tracked) {
-                    (0, 0) if status.files.is_empty() => return Err("niente da salvare".into()),
-                    (0, 0) => {
-                        return Err("ci sono solo file nuovi: aggiungili a git prima".into());
-                    }
-                    (0, tracked) => (files(tracked), "commit-all"),
-                    (staged, _) => (format!("{} già in staging", files(staged)), "commit-staged"),
-                };
-                Ok(vec![Action::AskText {
-                    title: format!("Messaggio di commit — {content}"),
-                    multiline: true,
-                    callback: callback.into(),
-                }])
-            }
+            "commit" => Ok(vec![Action::ShowPanel("commit".into())]),
             "push" => {
                 let branch = status.branch.as_deref().ok_or("nessun ramo attivo")?;
-                let (title, callback) = match &status.upstream {
+                let title = match &status.upstream {
                     Some(_) if status.ahead == 0 => {
                         return Ok(vec![Action::ShowMessage("Niente da inviare".into())]);
                     }
@@ -125,9 +124,9 @@ impl Plugin for Git {
                             1 => "1 commit".into(),
                             ahead => format!("{ahead} commit"),
                         };
-                        (format!("Invia {commits} a {upstream}"), "push")
+                        format!("Invia {commits} a {upstream}")
                     }
-                    None => (format!("Pubblica il ramo {branch} su origin"), "publish"),
+                    None => format!("Pubblica il ramo {branch} su origin"),
                 };
                 Ok(vec![Action::Choose {
                     title: "Confermi il push?".into(),
@@ -136,35 +135,13 @@ impl Plugin for Git {
                         title,
                         detail: "Invio conferma, Esc annulla".into(),
                     }],
-                    callback: callback.into(),
+                    callback: "push".into(),
                 }])
             }
             "pull" => Ok(vec![
                 Action::ShowMessage("Pull in corso…".into()),
                 self.git(&["pull", "--no-edit"], "pulled"),
             ]),
-            "changes" => {
-                if status.files.is_empty() {
-                    return Ok(vec![Action::ShowMessage("Nessuna modifica".into())]);
-                }
-                let choices = status
-                    .files
-                    .iter()
-                    .map(|file| Choice {
-                        value: file.path.clone(),
-                        title: file.path.clone(),
-                        detail: match file.staged {
-                            true => format!("{}, in staging", file.kind.label()),
-                            false => file.kind.label().into(),
-                        },
-                    })
-                    .collect();
-                Ok(vec![Action::Choose {
-                    title: "File modificati".into(),
-                    choices,
-                    callback: "diff".into(),
-                }])
-            }
             "diff" => {
                 let path = self.relative_path(document)?;
                 self.diff(&path)
@@ -193,6 +170,35 @@ impl Plugin for Git {
         }
     }
 
+    fn on_panel(&mut self, panel: &str, event: PanelEvent, document: &DocumentSnapshot) -> Actions {
+        match (panel, event) {
+            ("commit", PanelEvent::RowActivated(path)) => self.open_change(&path),
+            (
+                "commit",
+                PanelEvent::ButtonPressed {
+                    button,
+                    input,
+                    checked,
+                },
+            ) => {
+                check_saved(document)?;
+                self.commit(input, &checked, button == "commit-push")
+            }
+            ("history", PanelEvent::RowActivated(commit)) => {
+                let arguments = [
+                    "show",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--stat",
+                    "--patch",
+                    &commit,
+                ];
+                Ok(vec![self.git(&arguments, &format!("show:{commit}"))])
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
     fn on_response(&mut self, callback: &str, response: Response, _: &DocumentSnapshot) -> Actions {
         match response {
             Response::Process(output) => self.process_finished(callback, output),
@@ -204,8 +210,13 @@ impl Plugin for Git {
 impl Git {
     fn forget_repository(&mut self) -> Vec<Action> {
         match self.repository.take() {
-            Some(_) => vec![Action::SetStatus(None), Action::SetFileMarks(Vec::new())],
-            None => Vec::new(),
+            Some(_) => vec![
+                Action::SetStatus(None),
+                Action::SetFileMarks(Vec::new()),
+                empty_panel("commit"),
+                empty_panel("history"),
+            ],
+            None => vec![empty_panel("commit"), empty_panel("history")],
         }
     }
 
@@ -297,28 +308,99 @@ impl Git {
         Ok(vec![self.git_at_root(&arguments, &format!("diff:{path}"))])
     }
 
-    fn answered(&mut self, callback: &str, text: &str) -> Actions {
-        let directory = self.directory.clone().unwrap_or_default();
-        match callback {
-            "commit-all" | "commit-staged" => {
-                if text.trim().is_empty() {
-                    return Err("il messaggio di commit è vuoto".into());
-                }
-                let mut arguments = vec!["commit", "--file=-"];
-                if callback == "commit-all" {
-                    arguments.push("--all");
-                }
-                Ok(vec![self.process(directory, &arguments, text, "committed")])
+    /// Un file nuovo si apre, perché non ha una versione precedente da confrontare.
+    fn open_change(&self, path: &str) -> Actions {
+        let repository = self.repository.as_ref().ok_or("nessun repository git")?;
+        let file = repository
+            .status
+            .files
+            .iter()
+            .find(|file| file.path == path);
+        match file.map(|file| file.kind) {
+            Some(ChangeKind::Untracked) if path.ends_with('/') => {
+                Err(format!("{path} è una cartella nuova"))
             }
+            Some(ChangeKind::Untracked) => Ok(vec![Action::OpenFile(repository.root.join(path))]),
+            _ => self.diff(path),
+        }
+    }
+
+    /// Salva solo i file scelti, qualunque cosa ci sia in staging.
+    fn commit(&mut self, message: String, checked: &[String], push: bool) -> Actions {
+        let files = &self
+            .repository
+            .as_ref()
+            .ok_or("nessun repository git")?
+            .status
+            .files;
+        let (chosen, left): (Vec<_>, Vec<_>) =
+            files.iter().partition(|file| checked.contains(&file.path));
+        if chosen.is_empty() {
+            return Err("scegli almeno un file".into());
+        }
+        if message.trim().is_empty() {
+            return Err("scrivi un messaggio di commit".into());
+        }
+        if files.iter().any(|file| file.kind == ChangeKind::Conflict) {
+            return Err("risolvi prima i conflitti".into());
+        }
+        let mut arguments = vec!["commit".to_owned(), "--file=-".to_owned()];
+        // Durante un merge git accetta solo il commit completo.
+        if left.iter().all(|file| file.kind == ChangeKind::Untracked) {
+            arguments.push("--all".into());
+        } else {
+            arguments.extend(["--only".into(), "--".into()]);
+            for file in &chosen {
+                arguments.push(file.path.clone());
+                // Di un file rinominato va salvata anche la scomparsa del vecchio nome.
+                arguments.extend(file.original.clone());
+            }
+        }
+        let new: Vec<_> = chosen
+            .iter()
+            .filter(|file| file.kind == ChangeKind::Untracked)
+            .map(|file| file.path.as_str())
+            .collect();
+        let add = [&["add", "--"], new.as_slice()].concat();
+        let add = (!new.is_empty()).then(|| self.git_at_root(&add, "commit-prepared"));
+        self.pending = Some(PendingCommit {
+            message,
+            arguments,
+            push,
+        });
+        Ok(vec![add.unwrap_or_else(|| self.run_pending_commit())])
+    }
+
+    fn run_pending_commit(&self) -> Action {
+        let root = self
+            .repository
+            .as_ref()
+            .map(|repository| repository.root.clone());
+        let (arguments, message) = match &self.pending {
+            Some(pending) => (pending.arguments.as_slice(), pending.message.as_str()),
+            None => (&[][..], ""),
+        };
+        let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+        self.process(root.unwrap_or_default(), &arguments, message, "committed")
+    }
+
+    fn push(&self) -> Action {
+        let upstream = self
+            .repository
+            .as_ref()
+            .and_then(|repo| repo.status.upstream.as_ref());
+        match upstream {
+            Some(_) => self.git(&["push"], "pushed"),
+            None => self.git(&["push", "--set-upstream", "origin", "HEAD"], "pushed"),
+        }
+    }
+
+    fn answered(&mut self, callback: &str, text: &str) -> Actions {
+        match callback {
             "push" => Ok(vec![
                 Action::ShowMessage("Push in corso…".into()),
-                self.git(&["push"], "pushed"),
+                self.push(),
             ]),
-            "publish" => Ok(vec![
-                Action::ShowMessage("Push in corso…".into()),
-                self.git(&["push", "--set-upstream", "origin", "HEAD"], "pushed"),
-            ]),
-            "diff" => self.diff(text),
             "switch" => Ok(vec![self.git(&["switch", text], "switched")]),
             "create-branch" => {
                 let name = text.trim();
@@ -361,7 +443,25 @@ impl Git {
                 .join(" · "));
         }
         let mut actions = match name {
-            "committed" => vec![message(&output, "Commit creato")],
+            "commit-prepared" => return Ok(vec![self.run_pending_commit()]),
+            "committed" => {
+                let push = self.pending.take().is_some_and(|pending| pending.push);
+                let mut actions = vec![Action::ClearPanelInput("commit".into())];
+                actions.push(match push {
+                    true => Action::ShowMessage("Commit creato, push in corso…".into()),
+                    false => message(&output, "Commit creato"),
+                });
+                actions.extend(push.then(|| self.push()));
+                actions
+            }
+            "log" => return Ok(vec![history_panel(&output.stdout)]),
+            "show" => {
+                let title = format!("{argument}.diff");
+                return Ok(vec![Action::OpenText {
+                    title,
+                    text: output.stdout,
+                }]);
+            }
             "pushed" => vec![Action::ShowMessage("Push completato".into())],
             "pulled" => vec![Action::ReloadFiles, message(&output, "Progetto aggiornato")],
             "switched" => vec![
@@ -400,6 +500,7 @@ impl Git {
                 self.repository = Some(Repository {
                     root,
                     status: Status::default(),
+                    history_head: None,
                 })
             }
         }
@@ -427,10 +528,28 @@ impl Git {
                 kind: file.kind.mark(),
             })
             .collect();
-        vec![
+        let mut actions = vec![
             Action::SetStatus(Some(repository.status.summary())),
             Action::SetFileMarks(marks),
-        ]
+            commit_panel(&repository.status),
+        ];
+        let head = repository.status.head.clone();
+        if head != repository.history_head {
+            repository.history_head = head.clone();
+            actions.push(match head {
+                Some(_) => self.git(
+                    &[
+                        "log",
+                        "--max-count=500",
+                        "--date=short",
+                        "--format=%h%x1f%s%x1f%an, %ad",
+                    ],
+                    "log",
+                ),
+                None => history_panel(""),
+            });
+        }
+        actions
     }
 
     fn choose_branch(&self, output: &str) -> Actions {
@@ -455,6 +574,85 @@ impl Git {
             choices,
             callback: "switch".into(),
         }])
+    }
+}
+
+/// Lavorerebbero sul contenuto vecchio, o cambierebbero i file sotto l'editor.
+fn check_saved(document: &DocumentSnapshot) -> Result<(), String> {
+    match document.unsaved_files {
+        0 => Ok(()),
+        _ => Err("ci sono file non salvati: salvali prima di continuare".into()),
+    }
+}
+
+fn empty_panel(panel: &str) -> Action {
+    let content = PanelContent {
+        empty: "Questa cartella non è in un repository git".into(),
+        ..PanelContent::default()
+    };
+    Action::SetPanel {
+        panel: panel.into(),
+        content,
+    }
+}
+
+fn commit_panel(status: &Status) -> Action {
+    let rows: Vec<_> = status
+        .files
+        .iter()
+        .map(|file| PanelRow {
+            value: file.path.clone(),
+            title: file.path.clone(),
+            detail: file.kind.label().into(),
+            mark: Some(file.kind.mark()),
+            // I file nuovi vanno scelti a mano: potrebbero contenere segreti.
+            checked: Some(file.kind != ChangeKind::Untracked),
+        })
+        .collect();
+    let button = |value: &str, title: &str| PanelButton {
+        value: value.into(),
+        title: title.into(),
+    };
+    let content = PanelContent {
+        input: (!rows.is_empty()).then(|| "Messaggio (Ctrl+Invio per il commit)".into()),
+        buttons: match rows.is_empty() {
+            true => Vec::new(),
+            false => vec![
+                button("commit", "Commit"),
+                button("commit-push", "Commit e push"),
+            ],
+        },
+        rows,
+        empty: "Nessuna modifica".into(),
+    };
+    Action::SetPanel {
+        panel: "commit".into(),
+        content,
+    }
+}
+
+fn history_panel(log: &str) -> Action {
+    let rows = log
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\u{1f}');
+            let hash = fields.next()?;
+            Some(PanelRow {
+                value: hash.into(),
+                title: fields.next()?.into(),
+                detail: format!("{}, {hash}", fields.next()?),
+                ..PanelRow::default()
+            })
+        })
+        .collect();
+    let content = PanelContent {
+        rows,
+        empty: "Nessun commit".into(),
+        ..PanelContent::default()
+    };
+    Action::SetPanel {
+        panel: "history".into(),
+        content,
     }
 }
 
@@ -543,32 +741,67 @@ mod tests {
         assert!(git.run_command("commit", &document("/q")).is_err());
     }
 
-    #[test]
-    fn commit_never_includes_untracked_files_silently() {
-        let run = |status: &str| opened(status).run_command("commit", &document("/p/src"));
-        let callback = |status: &str| match run(status).unwrap().remove(0) {
-            Action::AskText { callback, .. } => callback,
-            action => panic!("{action:?}"),
+    fn press_commit(git: &mut Git, message: &str, checked: &[&str]) -> Actions {
+        let event = PanelEvent::ButtonPressed {
+            button: "commit".into(),
+            input: message.into(),
+            checked: checked.iter().map(|path| (*path).into()).collect(),
         };
-        let change = |codes: &str| format!("1 {codes} N... 1 1 1 a a a.rs\0");
-        assert!(run("").is_err());
-        assert!(run("? segreto.env\0").is_err());
-        assert_eq!(
-            callback(&format!("{}? segreto.env\0", change(".M"))),
-            "commit-all"
-        );
-        assert_eq!(callback(&change("M.")), "commit-staged");
+        git.on_panel("commit", event, &document("/p/src"))
+    }
 
-        let mut git = opened(&change(".M"));
+    #[test]
+    fn new_files_start_unchecked() {
+        let status = Status::parse("1 .M N... 1 1 1 a a a.rs\0? segreto.env\0");
+        let Action::SetPanel { content, .. } = commit_panel(&status) else {
+            panic!();
+        };
+        let checked: Vec<_> = content.rows.iter().map(|row| row.checked).collect();
+        assert_eq!(checked, [Some(true), Some(false)]);
+    }
+
+    #[test]
+    fn commit_takes_only_the_chosen_files() {
+        let status = "1 .M N... 1 1 1 a a a.rs\0\
+                      2 R. N... 1 1 1 a a R100 dopo.rs\0prima.rs\0\
+                      ? nuovo.rs\0";
+        let mut git = opened(status);
+        assert!(press_commit(&mut git, "x", &[]).is_err());
+        assert!(press_commit(&mut git, " ", &["a.rs"]).is_err());
+
+        let actions = press_commit(&mut git, "Titolo\n\nCorpo", &["dopo.rs"]).unwrap();
+        assert_eq!(
+            process(&actions).arguments,
+            ["commit", "--file=-", "--only", "--", "dopo.rs", "prima.rs"]
+        );
+        assert_eq!(process(&actions).input, "Titolo\n\nCorpo");
+        assert_eq!(process(&actions).directory, Path::new("/p"));
+
+        // Un file nuovo va prima aggiunto.
+        let actions = press_commit(&mut git, "x", &["a.rs", "nuovo.rs"]).unwrap();
+        assert_eq!(process(&actions).arguments, ["add", "--", "nuovo.rs"]);
+        let actions = finish(&mut git, &actions, "");
+        assert_eq!(
+            process(&actions).arguments,
+            ["commit", "--file=-", "--only", "--", "a.rs", "nuovo.rs"]
+        );
+        let actions = press_commit(&mut git, "x", &["a.rs", "dopo.rs"]).unwrap();
+        assert_eq!(process(&actions).arguments, ["commit", "--file=-", "--all"]);
+    }
+
+    #[test]
+    fn commit_needs_saved_files() {
+        let mut git = opened("1 .M N... 1 1 1 a a a.rs\0");
         let unsaved = DocumentSnapshot {
             unsaved_files: 1,
             ..document("/p/src")
         };
-        assert!(git.run_command("commit", &unsaved).is_err());
-        assert!(git.answered("commit-all", " \n").is_err());
-        let actions = git.answered("commit-all", "Titolo\n\nCorpo").unwrap();
-        assert_eq!(process(&actions).arguments, ["commit", "--file=-", "--all"]);
-        assert_eq!(process(&actions).input, "Titolo\n\nCorpo");
+        let event = PanelEvent::ButtonPressed {
+            button: "commit".into(),
+            input: "x".into(),
+            checked: vec!["a.rs".into()],
+        };
+        assert!(git.on_panel("commit", event, &unsaved).is_err());
     }
 
     #[test]
@@ -589,7 +822,7 @@ mod tests {
         ));
         assert!(matches!(
             push("# branch.head prova\0"),
-            Action::Choose { callback, .. } if callback == "publish"
+            Action::Choose { callback, .. } if callback == "push"
         ));
     }
 

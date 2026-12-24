@@ -10,6 +10,7 @@ use developme_core::write_file;
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::docks::Layout;
 use crate::theme::{self, Theme};
 
 /// Contenuto di `settings.json`.
@@ -28,6 +29,7 @@ pub struct Session {
     pub folder: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub active: usize,
+    pub layout: Layout,
 }
 
 struct LoadedTheme {

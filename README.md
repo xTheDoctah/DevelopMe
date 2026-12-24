@@ -45,13 +45,22 @@ sono nel menu Git. La barra di stato mostra ramo e modifiche, l'albero colora i 
 
 | Azione | Linux e Windows | macOS |
 |---|---|---|
-| Commit | ctrl+K | cmd+K |
+| Pannello Commit | alt+0 o ctrl+K | cmd+0 o cmd+K |
+| Commit dal pannello | ctrl+Invio | cmd+Invio |
+| Cronologia | alt+9 | cmd+9 |
 | Push, con conferma | ctrl+shift+K | cmd+shift+K |
 | Aggiorna progetto (pull) | ctrl+T | cmd+T |
 | Aggiungi file a git | ctrl+alt+A | cmd+alt+A |
 
-Il commit prende i file in staging. Se non ce ne sono, prende tutti quelli già tracciati e
-modificati. I file nuovi vanno prima aggiunti.
+Il commit prende solo i file spuntati nel pannello, qualunque cosa ci sia in staging. I file
+nuovi partono senza spunta. Un clic su un file mostra le differenze, uno su un commit della
+cronologia ne mostra il contenuto.
+
+## Pannelli
+
+I pulsanti a sinistra aprono e chiudono i pannelli, agganciati a sinistra, a destra o in basso.
+Su ogni lato se ne vede uno alla volta e il bordo si trascina per ridimensionarlo. Pannelli
+aperti e misure vengono ricordati. Esc riporta il cursore dal pannello all'editor.
 
 ## Temi
 
@@ -81,6 +90,8 @@ azioni; l'editor le controlla e le applica come un solo passo di annullamento.
   in un menu proprio e tra le scorciatoie.
 - `run_command` esegue un comando.
 - `on_event` reagisce a apertura, salvataggio imminente e salvataggio avvenuto.
+- `panels` nel manifest e `Action::SetPanel` aggiungono pannelli con righe, caselle, un campo
+  di testo e pulsanti. `on_panel` riceve i clic.
 - `on_response` riceve l'esito di ciò che il plugin ha chiesto: eseguire un programma in
   background, un testo o una scelta dell'utente.
 

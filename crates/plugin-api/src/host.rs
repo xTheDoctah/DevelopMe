@@ -1,6 +1,9 @@
 use std::{collections::HashSet, fmt};
 
-use crate::{API_VERSION, Action, Command, DocumentSnapshot, Event, Manifest, Plugin, Response};
+use crate::{
+    API_VERSION, Action, Command, DocumentSnapshot, Event, Manifest, Panel, PanelEvent, Plugin,
+    Response,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
@@ -85,17 +88,39 @@ impl PluginHost {
         command: &str,
         document: &DocumentSnapshot,
     ) -> Result<Vec<Action>, String> {
-        let (manifest, plugin) = self
-            .plugins
-            .iter_mut()
-            .find(|(manifest, _)| manifest.id == plugin)
-            .ok_or_else(|| format!("plugin sconosciuto: {plugin}"))?;
+        let (manifest, plugin) = self.find(plugin)?;
         if !manifest.commands.iter().any(|known| known.id == command) {
             return Err(format!("{}: comando sconosciuto: {command}", manifest.name));
         }
         plugin
             .run_command(command, document)
             .map_err(|error| format!("{}: {error}", manifest.name))
+    }
+
+    pub fn panels(&self) -> impl Iterator<Item = (&Manifest, &Panel)> {
+        self.plugins
+            .iter()
+            .flat_map(|(manifest, _)| manifest.panels.iter().map(move |panel| (manifest, panel)))
+    }
+
+    pub fn panel_event(
+        &mut self,
+        plugin: &str,
+        panel: &str,
+        event: PanelEvent,
+        document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let (manifest, plugin) = self.find(plugin)?;
+        plugin
+            .on_panel(panel, event, document)
+            .map_err(|error| format!("{}: {error}", manifest.name))
+    }
+
+    fn find(&mut self, plugin: &str) -> Result<&mut (Manifest, Box<dyn Plugin>), String> {
+        self.plugins
+            .iter_mut()
+            .find(|(manifest, _)| manifest.id == plugin)
+            .ok_or_else(|| format!("plugin sconosciuto: {plugin}"))
     }
 
     pub fn respond(
@@ -105,11 +130,7 @@ impl PluginHost {
         response: Response,
         document: &DocumentSnapshot,
     ) -> Result<Vec<Action>, String> {
-        let (manifest, plugin) = self
-            .plugins
-            .iter_mut()
-            .find(|(manifest, _)| manifest.id == plugin)
-            .ok_or_else(|| format!("plugin sconosciuto: {plugin}"))?;
+        let (manifest, plugin) = self.find(plugin)?;
         plugin
             .on_response(callback, response, document)
             .map_err(|error| format!("{}: {error}", manifest.name))
