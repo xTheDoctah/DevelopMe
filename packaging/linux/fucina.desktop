@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Fucina
+GenericName=IDE
+GenericName[it]=Ambiente di sviluppo
+Comment=Native code editor
+Comment[it]=Editor di codice nativo
+Exec=fucina %f
+Icon=fucina
+Terminal=false
+Categories=Development;IDE;
+Keywords=code;editor;ide;codice;
+StartupWMClass=fucina

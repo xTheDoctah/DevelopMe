@@ -73,7 +73,7 @@ fn main() {
             ))),
             window_min_size: Some(size(px(360.), px(240.))),
             window_decorations: Some(WindowDecorations::Server),
-            app_id: Some("developme".into()),
+            app_id: Some("fucina".into()),
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {

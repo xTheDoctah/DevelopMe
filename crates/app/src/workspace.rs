@@ -277,7 +277,7 @@ impl Workspace {
     fn update_title(&mut self, window: &mut Window, cx: &App) {
         let document = &self.editor().read(cx).document;
         let marker = if document.is_modified() { "• " } else { "" };
-        let title = format!("{marker}{} — DevelopMe", name_of(document));
+        let title = format!("{marker}{} — Fucina", name_of(document));
         if title != self.title {
             window.set_window_title(&title);
             window.set_window_edited(document.is_modified());

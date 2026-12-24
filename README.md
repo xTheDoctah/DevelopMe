@@ -1,4 +1,4 @@
-# DevelopMe
+# Fucina
 
 Editor di codice nativo per Linux, Windows e macOS, scritto in Rust con [GPUI](https://gpui.rs).
 
@@ -12,6 +12,11 @@ Su macOS serve Xcode, su Windows i Build Tools di Visual Studio. Poi:
 
     cargo run -- percorso/del/progetto
     cargo test --workspace
+
+Su Linux si installa per il proprio utente, con icona e voce nel menu delle applicazioni; il
+comando è `fucina`:
+
+    packaging/linux/install.sh
 
 `rust-toolchain.toml` fissa la versione di Rust, che rustup scarica da solo.
 
@@ -196,7 +201,7 @@ vengono dal tema scuro, o da quello chiaro con `"appearance": "light"`.
 I due temi inclusi riprendono i colori di IntelliJ IDEA. Il codice usa JetBrains Mono, incluso
 nell'app con licenza [OFL](crates/app/assets/JetBrainsMono-OFL.txt); si cambia da Impostazioni, Editor.
 
-Preferenze, temi caricati e sessione stanno nella cartella `developme` dentro quella di
+Preferenze, temi caricati e sessione stanno nella cartella `developme`, il vecchio nome, dentro quella di
 configurazione del sistema (`~/.config` su Linux).
 
 ## Struttura

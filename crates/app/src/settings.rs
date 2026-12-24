@@ -67,6 +67,13 @@ impl Preferences {
         self.line_height = self.line_height.clamp(1., 3.);
         self.tab_width = self.tab_width.clamp(1, 16);
         self.autosave_seconds = self.autosave_seconds.clamp(0.5, 60.);
+        // I temi inclusi portavano il vecchio nome dell'app.
+        if let Some(variant) =
+            (self.theme.as_deref()).and_then(|name| name.strip_prefix("DevelopMe "))
+            && ["scuro", "chiaro"].contains(&variant)
+        {
+            self.theme = Some(format!("Fucina {variant}"));
+        }
         self
     }
 

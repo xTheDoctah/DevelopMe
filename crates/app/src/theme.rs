@@ -151,11 +151,11 @@ impl Theme {
     pub fn builtin() -> [Self; 2] {
         [
             Self {
-                name: "DevelopMe scuro".into(),
+                name: "Fucina scuro".into(),
                 colors: Colors::dark(),
             },
             Self {
-                name: "DevelopMe chiaro".into(),
+                name: "Fucina chiaro".into(),
                 colors: Colors::light(),
             },
         ]

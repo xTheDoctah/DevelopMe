@@ -151,16 +151,16 @@ fn save_asks_for_a_path_only_once(cx: &mut TestAppContext) {
     let path = directory.path().join("nuovo.txt");
     let (_, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("uno");
-    assert_eq!(cx.window_title().unwrap(), "• Senza titolo — DevelopMe");
+    assert_eq!(cx.window_title().unwrap(), "• Senza titolo — Fucina");
     press("file.save-all", cx);
     cx.simulate_new_path_selection(|_| Some(path.clone()));
     cx.run_until_parked();
     assert_eq!(fs::read_to_string(&path).unwrap(), "uno");
-    assert_eq!(cx.window_title().unwrap(), "nuovo.txt — DevelopMe");
+    assert_eq!(cx.window_title().unwrap(), "nuovo.txt — Fucina");
     cx.simulate_input("!");
     press("file.save-all", cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "uno!");
-    assert_eq!(cx.window_title().unwrap(), "nuovo.txt — DevelopMe");
+    assert_eq!(cx.window_title().unwrap(), "nuovo.txt — Fucina");
 }
 
 #[gpui::test]
@@ -796,10 +796,10 @@ fn broken_settings_file_is_never_overwritten(cx: &mut TestAppContext) {
         assert!(commands::unbind("edit.undo", cx).is_err());
         assert!(
             cx.global_mut::<Settings>()
-                .select_theme("DevelopMe chiaro")
+                .select_theme("Fucina chiaro")
                 .is_err()
         );
-        assert_eq!(cx.global::<Settings>().theme().name, "DevelopMe scuro");
+        assert_eq!(cx.global::<Settings>().theme().name, "Fucina scuro");
     });
     assert_eq!(fs::read_to_string(&path).unwrap(), "{ rotto");
 }

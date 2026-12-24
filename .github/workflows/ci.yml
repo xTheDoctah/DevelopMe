@@ -16,9 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, name: linux-x64, binary: developme }
-          - { os: windows-latest, name: windows-x64, binary: developme.exe }
-          - { os: macos-latest, name: macos-arm64, binary: developme }
+          - { os: ubuntu-latest, name: linux-x64, binary: fucina }
+          - { os: windows-latest, name: windows-x64, binary: fucina.exe }
+          - { os: macos-latest, name: macos-arm64, binary: fucina }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +37,6 @@ jobs:
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
-          name: developme-${{ matrix.name }}
+          name: fucina-${{ matrix.name }}
           path: target/release/${{ matrix.binary }}
           if-no-files-found: error
