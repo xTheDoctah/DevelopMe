@@ -19,8 +19,9 @@ Accetta una cartella o un file. Senza argomenti riapre l'ultimo progetto con le 
 
 ## Progetti
 
-File, Nuovo progetto crea una cartella con i file per cominciare: vuoto, Java con Maven o Gradle,
-JavaScript, TypeScript, Python con pip o uv, Rust. File, Apri progetto apre una cartella esistente.
+File, Nuovo progetto crea una cartella con i file per cominciare: vuoto, Java da solo o con
+Maven o Gradle, JavaScript, TypeScript, Angular, Python con pip, uv, Poetry, Pipenv, PDM, Hatch o
+conda, Rust. File, Apri progetto apre una cartella esistente.
 Le due voci sono anche nel menu del nome del progetto, in alto.
 
 Il file `.devme`, nella cartella del progetto, ne contiene la configurazione e si può condividere
@@ -35,7 +36,7 @@ con git. Se manca, Apri progetto riconosce gli strumenti usati e lo crea:
       "configurations": []
     }
 
-I tipi sono `cargo`, `maven`, `gradle`, `node` e `python`. `workspace` indica un progetto che ne
+I tipi sono `cargo`, `maven`, `gradle`, `java`, `node` e `python`. `workspace` indica un progetto che ne
 raccoglie altri, `configurations` le configurazioni di esecuzione. L'editor propone i comandi dei
 soli moduli elencati: se aggiungi uno strumento, usa File, Rileva di nuovo il tipo di progetto.
 
@@ -131,6 +132,7 @@ progetto, nella cartella aperta o nelle sue sottocartelle dirette:
 | Cargo | `Cargo.toml` | `run`, `test` |
 | Maven | `pom.xml` | avvio (Spring Boot, Quarkus, exec), `test`, `package`, `clean install` |
 | Gradle | `build.gradle`, `settings.gradle`, anche `.kts` | avvio, `test`, `build`, `clean` |
+| Java da solo | file `.java` con un `main`, nella cartella o in `src` | `java` sul file |
 | npm, pnpm, yarn, bun | `package.json` e il file di lock | gli script, `install` |
 | Angular | `angular.json` | `ng serve`, `ng build`, `ng test` |
 | TypeScript | `tsconfig.json` | controllo dei tipi |

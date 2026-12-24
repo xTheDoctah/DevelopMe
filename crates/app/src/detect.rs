@@ -41,7 +41,7 @@ struct Tool {
     is_workspace: fn(&Path) -> bool,
 }
 
-const TOOLS: [Tool; 5] = [
+const TOOLS: [Tool; 6] = [
     Tool {
         kind: "cargo",
         title: "Cargo",
@@ -71,6 +71,12 @@ const TOOLS: [Tool; 5] = [
                 rest.is_some_and(|rest| rest.starts_with([' ', '(']))
             })
         },
+    },
+    Tool {
+        kind: "java",
+        title: "Java",
+        commands: java,
+        is_workspace: |_| false,
     },
     Tool {
         kind: "node",
@@ -343,6 +349,34 @@ fn applies_application(build: &str) -> bool {
             .any(|plugin| line.starts_with(plugin))
             || (line.starts_with("apply plugin") && line.contains("application"))
     })
+}
+
+/// Un progetto senza Maven né Gradle: le classi con un `main`, nella cartella o in `src`.
+fn java(folder: &Path) -> Vec<String> {
+    let built = |folder: &Path| {
+        folder.join("pom.xml").is_file()
+            || has_any(folder, &GRADLE_BUILD)
+            || has_any(folder, &GRADLE_SETTINGS)
+    };
+    if built(folder) || folder.parent().is_some_and(built) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for directory in ["", "src"] {
+        let entries = fs::read_dir(folder.join(directory)).into_iter().flatten();
+        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "java")
+            {
+                let relative = path.strip_prefix(folder).unwrap_or(&path);
+                let quoted = quote(&relative.display().to_string());
+                found.extend(java_file(folder, &path, &quoted));
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 fn java_file(folder: &Path, file: &Path, quoted: &str) -> Option<String> {
@@ -720,6 +754,20 @@ mod tests {
             "gradle run"
         );
         assert_eq!(names(&[("build.gradle", "")])[0], "gradle test");
+    }
+
+    #[test]
+    fn plain_java_is_found_only_without_a_build_tool() {
+        let main = "class A { public static void main(String[] a) {} }";
+        let files = [("src/A.java", main), ("B.java", "class B {}")];
+        let source = Path::new("src").join("A.java");
+        assert_eq!(names(&files), [format!("java {}", source.display())]);
+        let with_maven = [files[0], ("pom.xml", "")];
+        assert!(
+            !names(&with_maven)
+                .iter()
+                .any(|name| name.starts_with("java"))
+        );
     }
 
     #[test]

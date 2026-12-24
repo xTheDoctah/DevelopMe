@@ -49,13 +49,31 @@ if __name__ == "__main__":
 "#;
 const PYTHON_IGNORE: &str = ".venv/\n__pycache__/\n";
 
-const TEMPLATES: [Template; 8] = [
+const TEMPLATES: [Template; 15] = [
     Template {
         id: "empty",
         title: "Vuoto",
         detail: "Solo la cartella",
         main: "",
         files: &[],
+    },
+    Template {
+        id: "java",
+        title: "Java",
+        detail: "Serve Java. Con più classi, Java 22 o successivo",
+        main: "src/Main.java",
+        files: &[
+            (
+                "src/Main.java",
+                r#"public class Main {
+    public static void main(String[] args) {
+        System.out.println("Ciao!");
+    }
+}
+"#,
+            ),
+            (".gitignore", "out/\n*.class\n"),
+        ],
     },
     Template {
         id: "java-maven",
@@ -193,6 +211,48 @@ application {
         ],
     },
     Template {
+        id: "angular",
+        title: "Angular",
+        detail: "Serve Node 22.22, 24.15 o 26. Prima di avviarlo esegui \"npm install\" dal \
+                 selettore in alto",
+        main: "src/app/app.ts",
+        // Generati da `ng new --minimal` di Angular 22.
+        files: &[
+            (
+                "package.json",
+                include_str!("../assets/angular/package.json"),
+            ),
+            (
+                "angular.json",
+                include_str!("../assets/angular/angular.json"),
+            ),
+            (
+                "tsconfig.json",
+                include_str!("../assets/angular/tsconfig.json"),
+            ),
+            (
+                "tsconfig.app.json",
+                include_str!("../assets/angular/tsconfig.app.json"),
+            ),
+            (
+                "src/index.html",
+                include_str!("../assets/angular/index.html"),
+            ),
+            ("src/main.ts", include_str!("../assets/angular/main.ts")),
+            ("src/app/app.ts", include_str!("../assets/angular/app.ts")),
+            (
+                "src/app/app.config.ts",
+                include_str!("../assets/angular/app.config.ts"),
+            ),
+            (
+                "src/app/app.routes.ts",
+                include_str!("../assets/angular/app.routes.ts"),
+            ),
+            ("src/styles.css", ""),
+            (".gitignore", "node_modules/\ndist/\n.angular/\n"),
+        ],
+    },
+    Template {
         id: "python-pip",
         title: "Python, pip",
         detail: "Le dipendenze vanno in .venv",
@@ -220,6 +280,114 @@ dependencies = []
 
 [tool.uv]
 package = false
+"#,
+            ),
+            (".gitignore", PYTHON_IGNORE),
+        ],
+    },
+    Template {
+        id: "python-poetry",
+        title: "Python, Poetry",
+        detail: "Serve Poetry 2",
+        main: "main.py",
+        files: &[
+            ("main.py", PYTHON_MAIN),
+            (
+                "pyproject.toml",
+                r#"[project]
+name = "NOME"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.poetry]
+package-mode = false
+"#,
+            ),
+            (".gitignore", PYTHON_IGNORE),
+        ],
+    },
+    Template {
+        id: "python-pipenv",
+        title: "Python, Pipenv",
+        detail: "Serve Pipenv",
+        main: "main.py",
+        files: &[
+            ("main.py", PYTHON_MAIN),
+            (
+                "Pipfile",
+                r#"[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[packages]
+
+[dev-packages]
+"#,
+            ),
+            (".gitignore", PYTHON_IGNORE),
+        ],
+    },
+    Template {
+        id: "python-pdm",
+        title: "Python, PDM",
+        detail: "Serve PDM",
+        main: "main.py",
+        files: &[
+            ("main.py", PYTHON_MAIN),
+            (
+                "pyproject.toml",
+                r#"[project]
+name = "NOME"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.pdm]
+distribution = false
+"#,
+            ),
+            (".gitignore", PYTHON_IGNORE),
+        ],
+    },
+    Template {
+        id: "python-hatch",
+        title: "Python, Hatch",
+        detail: "Serve Hatch",
+        main: "main.py",
+        files: &[
+            ("main.py", PYTHON_MAIN),
+            (
+                "pyproject.toml",
+                r#"[project]
+name = "NOME"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.hatch.envs.default]
+skip-install = true
+"#,
+            ),
+            (".gitignore", PYTHON_IGNORE),
+        ],
+    },
+    Template {
+        id: "python-conda",
+        title: "Python, conda",
+        detail: "Serve conda. Prima di avviarlo crea l'ambiente con \"conda env update\"",
+        main: "main.py",
+        files: &[
+            ("main.py", PYTHON_MAIN),
+            (
+                "environment.yml",
+                r#"name: NOME
+channels:
+  - conda-forge
+dependencies:
+  - python
+  - pip
 "#,
             ),
             (".gitignore", PYTHON_IGNORE),
@@ -622,7 +790,30 @@ mod tests {
             ("java-gradle", Some("gradle"), Some("gradle run")),
             ("javascript", Some("node"), Some("npm run start")),
             ("typescript", Some("node"), Some("npm run start")),
+            ("angular", Some("node"), Some("npm run start")),
             ("python-uv", Some("python"), Some("uv run python main.py")),
+            (
+                "python-poetry",
+                Some("python"),
+                Some("poetry run python main.py"),
+            ),
+            (
+                "python-pipenv",
+                Some("python"),
+                Some("pipenv run python main.py"),
+            ),
+            ("python-pdm", Some("python"), Some("pdm run python main.py")),
+            (
+                "python-hatch",
+                Some("python"),
+                Some("hatch run python main.py"),
+            ),
+            (
+                "python-conda",
+                Some("python"),
+                Some("conda run --no-capture-output -n mio-progetto python main.py"),
+            ),
+            ("java", Some("java"), Some("java src/Main.java")),
             ("rust", Some("cargo"), Some("cargo run")),
         ] {
             let template = TEMPLATES.iter().find(|template| template.id == id);
@@ -636,7 +827,10 @@ mod tests {
             let found = file.modules.first().map(|module| module.kind.as_str());
             assert_eq!(found, kind);
             let commands = detect::commands(&root, &file.modules);
-            assert_eq!(commands.first().map(|first| first.command.as_str()), run);
+            let first = commands
+                .first()
+                .map(|first| first.command.replace('\\', "/"));
+            assert_eq!(first.as_deref(), run);
         }
     }
 
