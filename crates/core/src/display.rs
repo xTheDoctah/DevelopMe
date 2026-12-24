@@ -1,5 +1,3 @@
-use crate::TAB_WIDTH;
-
 /// Una riga pronta da disegnare: i tab diventano spazi e gli offset si convertono
 /// tra testo reale e testo mostrato.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,13 +8,13 @@ pub struct DisplayLine {
 }
 
 impl DisplayLine {
-    pub fn new(line: &str) -> Self {
+    pub fn new(line: &str, tab_width: usize) -> Self {
         let mut text = String::with_capacity(line.len());
         let mut tabs = Vec::new();
         let mut column = 0;
         for (offset, ch) in line.char_indices() {
             if ch == '\t' {
-                let width = TAB_WIDTH - column % TAB_WIDTH;
+                let width = tab_width - column % tab_width;
                 tabs.push((offset, text.len(), width));
                 text.extend(std::iter::repeat_n(' ', width));
                 column += width;
@@ -64,7 +62,7 @@ mod tests {
 
     #[test]
     fn tabs_expand_to_stops_and_offsets_round_trip() {
-        let line = DisplayLine::new("a\tè\tb");
+        let line = DisplayLine::new("a\tè\tb", 4);
         assert_eq!(line.text, "a   è   b");
         for (offset, _) in "a\tè\tb".char_indices().chain([(6, ' ')]) {
             assert_eq!(line.from_display(line.to_display(offset)), offset);
@@ -73,7 +71,7 @@ mod tests {
 
     #[test]
     fn click_inside_tab_snaps_to_nearest_edge() {
-        let line = DisplayLine::new("\tx");
+        let line = DisplayLine::new("\tx", 4);
         assert_eq!(line.from_display(1), 0);
         assert_eq!(line.from_display(3), 1);
     }

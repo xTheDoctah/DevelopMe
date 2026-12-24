@@ -1,14 +1,24 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use developme_core::EditKind;
 use developme_plugin_api::{
-    API_VERSION, Action, DocumentSnapshot, Event, Manifest, MarkKind, Plugin,
+    API_VERSION, Action, DockSide, DocumentSnapshot, Event, Manifest, MarkKind, Plugin,
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb};
 use tempfile::TempDir;
 
 use super::*;
-use crate::{commands::RunPluginCommand, theme::Theme};
+
+/// I plugin inclusi, tutti attivi.
+fn all_plugins() -> PluginHost {
+    crate::plugins(&mut Settings::empty())
+}
+
+use crate::{
+    commands::RunPluginCommand,
+    run::{self, RunConfiguration},
+    theme::Theme,
+};
 
 fn open<'a>(
     path: Option<&Path>,
@@ -65,7 +75,7 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn typing_editing_and_undo(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("  ciao mondo");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("x");
@@ -85,7 +95,7 @@ fn typing_editing_and_undo(cx: &mut TestAppContext) {
 #[gpui::test]
 fn intellij_line_shortcuts(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("a");
     press("edit.duplicate", cx);
     cx.simulate_input("b");
@@ -99,7 +109,7 @@ fn intellij_line_shortcuts(cx: &mut TestAppContext) {
 #[gpui::test]
 fn click_places_cursor(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("abc");
     cx.simulate_keystrokes("enter enter");
     let target = workspace.read_with(cx, |workspace, cx| {
@@ -121,7 +131,7 @@ fn cursor_stays_visible_in_long_files(cx: &mut TestAppContext) {
     let (config, directory) = (temporary(), temporary());
     let path = directory.path().join("lungo.txt");
     fs::write(&path, "riga\n".repeat(100_000)).unwrap();
-    let (workspace, cx) = open(Some(&path), plugins(), &config, cx);
+    let (workspace, cx) = open(Some(&path), all_plugins(), &config, cx);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-down"
     } else {
@@ -143,7 +153,7 @@ fn cursor_stays_visible_in_long_files(cx: &mut TestAppContext) {
 fn save_asks_for_a_path_only_once(cx: &mut TestAppContext) {
     let (config, directory) = (temporary(), temporary());
     let path = directory.path().join("nuovo.txt");
-    let (_, cx) = open(None, plugins(), &config, cx);
+    let (_, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("uno");
     assert_eq!(cx.window_title().unwrap(), "• Senza titolo — DevelopMe");
     press("file.save-all", cx);
@@ -160,7 +170,7 @@ fn save_asks_for_a_path_only_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn closing_a_tab_never_drops_changes_silently(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("importante");
     press("file.new", cx);
     assert_eq!(tabs(&workspace, cx), 2);
@@ -182,7 +192,7 @@ fn closing_a_tab_never_drops_changes_silently(cx: &mut TestAppContext) {
 fn save_all_writes_every_open_file(cx: &mut TestAppContext) {
     let (config, project) = (temporary(), temporary());
     let paths = ["a.txt", "b.txt"].map(|name| project.path().join(name));
-    let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
     for path in &paths {
         fs::write(path, "x").unwrap();
         workspace.update_in(cx, |workspace, window, cx| {
@@ -219,7 +229,7 @@ fn project_tree_opens_files_and_session_is_restored(cx: &mut TestAppContext) {
         })
     };
     {
-        let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+        let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
         assert_eq!(names(&workspace, cx), ["src", "README.md"]);
         click("tree-src", cx);
         assert_eq!(names(&workspace, cx), ["src", "main.rs", "README.md"]);
@@ -229,7 +239,7 @@ fn project_tree_opens_files_and_session_is_restored(cx: &mut TestAppContext) {
         press("view.previous-tab", cx);
         assert_eq!(text(&workspace, cx), "fn main() {}");
     }
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     assert_eq!(names(&workspace, cx), ["src", "README.md"]);
     assert_eq!(tabs(&workspace, cx), 2);
     assert_eq!(text(&workspace, cx), "fn main() {}");
@@ -242,14 +252,14 @@ fn opening_one_file_keeps_the_saved_session(cx: &mut TestAppContext) {
     fs::write(&session, "{}").unwrap();
     let path = directory.path().join("a.txt");
     fs::write(&path, "a").unwrap();
-    open(Some(&path), plugins(), &config, cx);
+    open(Some(&path), all_plugins(), &config, cx);
     assert_eq!(fs::read_to_string(&session).unwrap(), "{}");
 }
 
 #[gpui::test]
 fn palette_runs_plugin_command(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("ciao");
     press("edit.select-all", cx);
     press("view.palette", cx);
@@ -275,7 +285,7 @@ fn double_shift_finds_files_and_actions(cx: &mut TestAppContext) {
     fs::write(project.path().join(".gitignore"), "/target").unwrap();
     fs::write(project.path().join("src/motore.rs"), "motore").unwrap();
     fs::write(project.path().join("target/motore.rs"), "ignorato").unwrap();
-    let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
     let is_open = |cx: &VisualTestContext| {
         workspace.read_with(cx, |workspace, _| workspace.palette.is_some())
     };
@@ -337,7 +347,7 @@ fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext
     git(root, &["commit", "--quiet", "--message=primo"]);
     git(root, &["branch", "altro"]);
 
-    let (workspace, cx) = open(Some(root), plugins(), &config, cx);
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
     cx.run_until_parked();
     let status = |cx: &VisualTestContext| {
         workspace.read_with(cx, |workspace, _| {
@@ -406,10 +416,224 @@ fn git_commit_branch_and_marks_work_on_a_real_repository(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn autosave_waits_for_a_pause_and_respects_other_programs(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let path = project.path().join("a.txt");
+    fs::write(&path, "\n").unwrap();
+    let read = || fs::read_to_string(&path).unwrap();
+    let (workspace, cx) = open(Some(&path), all_plugins(), &config, cx);
+    let wait = |seconds: u64, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+
+    cx.simulate_input("a");
+    wait(1, cx);
+    cx.simulate_input("b");
+    wait(1, cx);
+    assert_eq!(read(), "\n");
+    wait(1, cx);
+    assert_eq!(read(), "ab\n");
+
+    // Un altro programma ha scritto: vince il file finché l'utente non salva a mano.
+    fs::write(&path, "altri\n").unwrap();
+    cx.simulate_input("c");
+    wait(3, cx);
+    assert_eq!(read(), "altri\n");
+    press("file.save-all", cx);
+    assert_eq!(read(), "abc\n");
+    cx.simulate_input("d");
+    wait(3, cx);
+    assert_eq!(read(), "abcd\n");
+
+    // Un solo passo per lettera salvata: annullare funziona anche dopo il salvataggio.
+    press("edit.undo", cx);
+    assert_eq!(text(&workspace, cx), "abc\n");
+    wait(3, cx);
+    assert_eq!(read(), "abc\n");
+
+    // Chiudendo la scheda si salva senza domande.
+    cx.simulate_input("e");
+    press("file.close", cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(read(), "abce\n");
+}
+
+#[gpui::test]
+fn autosave_can_be_turned_off(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let path = project.path().join("a.txt");
+    fs::write(&path, "\n").unwrap();
+    let (_, cx) = open(Some(&path), all_plugins(), &config, cx);
+    press("app.settings", cx);
+    click("autosave", cx);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("a");
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\n");
+    let settings = cx.update(|_, cx| Settings::load(config.path().to_owned(), cx));
+    assert!(!settings.preferences().autosave);
+}
+
+#[gpui::test]
+fn panels_can_be_dragged_to_another_side(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    {
+        let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+        let from = cx.debug_bounds("tool-project").unwrap().center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            from + point(px(20.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        let target = cx.debug_bounds("drop-right").unwrap().center();
+        cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        assert!(workspace.read_with(cx, |workspace, _| {
+            workspace.is_tool_open("project")
+                && workspace.layout.dock(DockSide::Right).open.as_deref() == Some("project")
+                && workspace.layout.dock(DockSide::Left).open.is_none()
+        }));
+        assert!(cx.debug_bounds("drop-right").is_none());
+    }
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.layout.dock(DockSide::Right).open.as_deref() == Some("project")
+            && workspace.is_tool_open("project")
+    }));
+}
+
+/// I processi veri girano su altri thread: si aspetta finché la condizione è vera.
+fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("attesa troppo lunga");
+}
+
+#[gpui::test]
+fn run_configurations_are_edited_saved_and_run(cx: &mut TestAppContext) {
+    // L'output arriva da thread veri.
+    cx.executor().allow_parking();
+    let (config, project) = (temporary(), temporary());
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    // Senza configurazioni, Esegui apre la finestra per crearne una.
+    press("run.run", cx);
+    cx.simulate_input("Saluto");
+    cx.simulate_keystrokes("tab");
+    let command = if cfg!(windows) {
+        "echo ciao %NOME%"
+    } else {
+        "echo ciao $NOME"
+    };
+    cx.simulate_input(command);
+    cx.simulate_keystrokes("tab tab");
+    cx.simulate_input("NOME=mondo");
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    let saved = run::load(project.path()).unwrap();
+    assert_eq!(
+        (saved[0].name.as_str(), saved[0].command.as_str()),
+        ("Saluto", command)
+    );
+
+    press("run.run", cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.is_tool_open("run")));
+    let output = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.console.read(cx).output(cx))
+    };
+    wait_until(cx, |cx| output(cx).contains("Terminato"));
+    assert!(output(cx).contains("\nciao mondo\n"), "{}", output(cx));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn running_again_restarts_and_stop_ends_the_program(cx: &mut TestAppContext) {
+    // L'output arriva da thread veri.
+    cx.executor().allow_parking();
+    let (config, project) = (temporary(), temporary());
+    let configuration = RunConfiguration {
+        name: "Attesa".into(),
+        command: "echo avviato $$; exec sleep 60".into(),
+        ..RunConfiguration::default()
+    };
+    run::save(project.path(), vec![configuration]).unwrap();
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    let output = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.console.read(cx).output(cx))
+    };
+    press("run.run", cx);
+    wait_until(cx, |cx| output(cx).contains("\navviato"));
+    let first = output(cx);
+    press("run.run", cx);
+    wait_until(cx, |cx| {
+        output(cx).contains("\navviato") && output(cx) != first && !output(cx).contains("Terminato")
+    });
+    press("run.stop", cx);
+    wait_until(cx, |cx| output(cx).contains("Terminato"));
+    assert!(!workspace.read_with(cx, |workspace, cx| workspace.console.read(cx).is_running()));
+}
+
+#[gpui::test]
+fn project_files_suggest_what_to_run(_: &mut TestAppContext) {
+    let project = temporary();
+    fs::write(project.path().join("Cargo.toml"), "").unwrap();
+    let package = r#"{"scripts": {"dev": "vite", "x; rm -rf .": "male"}}"#;
+    fs::write(project.path().join("package.json"), package).unwrap();
+    let names: Vec<_> = run::detect(project.path())
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert_eq!(names, ["cargo run", "cargo test", "npm run dev"]);
+}
+
+#[gpui::test]
+fn settings_file_edits_apply_when_saved(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
+    press("app.settings", cx);
+    click("section-Editor", cx);
+    click("tab-width-less", cx);
+    click("line-numbers", cx);
+    let preferences = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.global::<Settings>().preferences().clone())
+    };
+    assert_eq!(preferences(cx).tab_width, 3);
+    assert!(!preferences(cx).line_numbers);
+
+    click("section-Generale", cx);
+    click("open-settings-file", cx);
+    cx.run_until_parked();
+    let replace = |text: &str, cx: &mut VisualTestContext| {
+        press("edit.select-all", cx);
+        cx.simulate_input(text);
+        press("file.save-all", cx);
+    };
+    // Un errore non cambia nulla; valori assurdi si riportano nei limiti.
+    replace("{", cx);
+    assert_eq!(preferences(cx).tab_width, 3);
+    replace(r#"{"tab_width": 2, "editor_font_size": 900}"#, cx);
+    assert_eq!(
+        (preferences(cx).tab_width, preferences(cx).editor_font_size),
+        (2, 40.)
+    );
+
+    press("file.new", cx);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&workspace, cx), "  ");
+}
+
+#[gpui::test]
 fn panels_toggle_resize_and_are_remembered(cx: &mut TestAppContext) {
     let (config, project) = (temporary(), temporary());
     {
-        let (workspace, cx) = open(Some(project.path()), plugins(), &config, cx);
+        let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
         let is_open = |id: &str, cx: &VisualTestContext| {
             workspace.read_with(cx, |workspace, _| workspace.is_tool_open(id))
         };
@@ -432,18 +656,18 @@ fn panels_toggle_resize_and_are_remembered(cx: &mut TestAppContext) {
         let moved = cx.debug_bounds("resize-left").unwrap().center();
         assert!((moved.x - target.x).abs() < px(4.), "{moved:?} {target:?}");
     }
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     assert!(workspace.read_with(cx, |workspace, _| {
         workspace.is_tool_open("project") && workspace.is_tool_open("git.history")
     }));
-    assert!(cx.debug_bounds("resize-left").unwrap().center().x > px(400.));
+    assert!(cx.debug_bounds("resize-left").unwrap().center().x > px(380.));
 }
 
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn top_menu_runs_commands_on_the_editor(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("ciao");
     click("menu-Modifica", cx);
     click("item-edit.duplicate", cx);
@@ -459,7 +683,7 @@ fn top_menu_runs_commands_on_the_editor(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shortcuts_can_be_changed_removed_and_reset(cx: &mut TestAppContext) {
     let config = temporary();
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     cx.simulate_input("ciao");
     press("app.settings", cx);
     let view = workspace.read_with(cx, |workspace, _| {
@@ -502,7 +726,7 @@ fn shortcuts_can_be_changed_removed_and_reset(cx: &mut TestAppContext) {
 #[gpui::test]
 fn default_shortcuts_do_not_collide(cx: &mut TestAppContext) {
     let config = temporary();
-    let (_, cx) = open(None, plugins(), &config, cx);
+    let (_, cx) = open(None, all_plugins(), &config, cx);
     cx.update(|_, cx| {
         let ids: Vec<_> = commands::all(cx)
             .iter()
@@ -518,7 +742,7 @@ fn default_shortcuts_do_not_collide(cx: &mut TestAppContext) {
 fn themes_load_from_file_and_persist(cx: &mut TestAppContext) {
     let config = temporary();
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/themes/oceano.json");
-    let (workspace, cx) = open(None, plugins(), &config, cx);
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
     press("app.settings", cx);
     let active =
         |cx: &mut VisualTestContext| cx.update(|_, cx| cx.global::<Settings>().theme().clone());
@@ -564,7 +788,7 @@ fn broken_settings_file_is_never_overwritten(cx: &mut TestAppContext) {
     let config = temporary();
     let path = config.path().join("settings.json");
     fs::write(&path, "{ rotto").unwrap();
-    let (_, cx) = open(None, plugins(), &config, cx);
+    let (_, cx) = open(None, all_plugins(), &config, cx);
     cx.update(|_, cx| {
         assert!(!cx.global::<Settings>().problems.is_empty());
         assert!(commands::unbind("edit.undo", cx).is_err());

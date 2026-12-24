@@ -1,5 +1,7 @@
 use std::{
-    fmt, fs, io,
+    fmt, fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -7,7 +9,7 @@ use std::{
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{LineEnding, Movement, TAB_WIDTH, file};
+use crate::{LineEnding, Movement, file};
 
 /// `anchor` resta ferma mentre `head`, il cursore, si muove.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -92,9 +94,18 @@ pub struct Document {
     /// Profondità di `undo` che corrisponde al file su disco.
     saved_at: Option<usize>,
     path: Option<PathBuf>,
+    /// Impronta del file letto o scritto l'ultima volta. `None` se non esisteva.
+    on_disk: Option<u64>,
     /// Nome da mostrare se manca il percorso.
     title: Option<String>,
     line_ending: LineEnding,
+    read_only: bool,
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Default for Document {
@@ -113,14 +124,19 @@ impl Document {
             redo: Vec::new(),
             saved_at: Some(0),
             path: None,
+            on_disk: None,
             title: None,
             line_ending: LineEnding::native(),
+            read_only: false,
         }
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
-        let (text, line_ending) = file::decode(fs::read(path)?)?;
+        let bytes = fs::read(path)?;
+        let on_disk = Some(fingerprint(&bytes));
+        let (text, line_ending) = file::decode(bytes)?;
         Ok(Self {
+            on_disk,
             path: Some(path.to_owned()),
             line_ending,
             ..Self::new(&text)
@@ -143,6 +159,52 @@ impl Document {
         }
     }
 
+    /// Un registro che cresce solo con [`Document::append`]: l'utente può leggerlo e
+    /// copiarlo, non modificarlo.
+    pub fn log() -> Self {
+        Self {
+            read_only: true,
+            ..Self::default()
+        }
+    }
+
+    /// Aggiunge in fondo a un registro. Un `\r` riscrive la riga corrente, come in un
+    /// terminale. Oltre `limit` byte si perde la parte più vecchia.
+    pub fn append(&mut self, text: &str, limit: usize) {
+        let follow = self.selection == Selection::cursor(self.len());
+        for (index, part) in text.split('\r').enumerate() {
+            if index > 0 {
+                let start = self.line_start(self.line_count() - 1);
+                self.remove(start..self.len());
+            }
+            self.rope.insert(self.rope.len_chars(), part);
+        }
+        if self.len() > limit {
+            // Metà alla volta, per non tagliare a ogni riga.
+            let line = self.line_of(self.clip(self.len() - limit / 2));
+            self.remove(0..self.line_start(line));
+        }
+        let end = self.len();
+        self.set_selection(if follow {
+            Selection::cursor(end)
+        } else {
+            self.selection
+        });
+    }
+
+    fn remove(&mut self, range: Range<usize>) {
+        let chars = self.rope.byte_to_char(range.start)..self.rope.byte_to_char(range.end);
+        self.rope.remove(chars);
+        let moved = |offset: usize| match offset {
+            offset if offset >= range.end => offset - range.len(),
+            offset => offset.min(range.start),
+        };
+        self.selection = Selection {
+            anchor: moved(self.selection.anchor),
+            head: moved(self.selection.head),
+        };
+    }
+
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }
@@ -162,8 +224,23 @@ impl Document {
         Ok(true)
     }
 
+    /// Un altro programma ha cambiato, creato o tolto il file: salvando si perderebbe
+    /// il suo lavoro. Vale anche se il file non si riesce a leggere.
+    pub fn changed_on_disk(&self) -> bool {
+        let Some(path) = &self.path else {
+            return false;
+        };
+        match fs::read(path) {
+            Ok(bytes) => self.on_disk != Some(fingerprint(&bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => self.on_disk.is_some(),
+            Err(_) => true,
+        }
+    }
+
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
-        file::write(path, &file::encode(self.text(), self.line_ending))?;
+        let contents = file::encode(self.text(), self.line_ending);
+        file::write(path, &contents)?;
+        self.on_disk = Some(fingerprint(contents.as_bytes()));
         self.path = Some(path.to_owned());
         self.saved_at = Some(self.undo.len());
         Ok(())
@@ -358,7 +435,7 @@ impl Document {
     /// Sostituisce `range` e mette il cursore dopo il testo inserito.
     pub fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
         let range = self.clip(range.start)..self.clip(range.end.max(range.start));
-        if range.is_empty() && text.is_empty() {
+        if self.read_only || range.is_empty() && text.is_empty() {
             return;
         }
         let after = Selection::cursor(range.start + text.len());
@@ -386,7 +463,7 @@ impl Document {
             return Err(EditError::Overlapping);
         }
         edits.retain(|edit| self.slice(edit.range.clone()) != edit.text);
-        if edits.is_empty() {
+        if self.read_only || edits.is_empty() {
             return Ok(());
         }
 
@@ -430,13 +507,16 @@ impl Document {
     }
 
     /// Inserisce spazi fino al prossimo tab stop, o indenta le righe selezionate.
-    pub fn indent(&mut self) {
+    pub fn indent(&mut self, tab_width: usize) {
         let range = self.selection.range();
         if self.line_of(range.start) == self.line_of(range.end) {
             let line = self.line_of(range.start);
             let before = self.slice(self.line_start(line)..range.start);
-            let column = crate::DisplayLine::new(&before).text.chars().count();
-            let width = TAB_WIDTH - column % TAB_WIDTH;
+            let column = crate::DisplayLine::new(&before, tab_width)
+                .text
+                .chars()
+                .count();
+            let width = tab_width - column % tab_width;
             self.insert(&" ".repeat(width), EditKind::Typing);
             return;
         }
@@ -447,14 +527,14 @@ impl Document {
                 let start = self.line_start(line);
                 TextEdit {
                     range: start..start,
-                    text: " ".repeat(TAB_WIDTH),
+                    text: " ".repeat(tab_width),
                 }
             })
             .collect();
         self.apply_edits(edits).expect("inizi di riga distinti");
     }
 
-    pub fn outdent(&mut self) {
+    pub fn outdent(&mut self, tab_width: usize) {
         let edits = self
             .selected_lines()
             .filter_map(|line| {
@@ -463,7 +543,7 @@ impl Document {
                     1
                 } else {
                     text.bytes()
-                        .take(TAB_WIDTH)
+                        .take(tab_width)
                         .take_while(|byte| *byte == b' ')
                         .count()
                 };

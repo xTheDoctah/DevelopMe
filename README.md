@@ -38,6 +38,13 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Sposta riga | alt+shift+↑, alt+shift+↓ | uguale |
 | Nuova riga sotto | shift+Invio | uguale |
 
+## Salvataggio automatico
+
+I file si salvano da soli dopo due secondi di pausa, quando lasci la finestra, prima dei comandi
+dei plugin e alla chiusura. Se un altro programma ha cambiato il file, l'editor avvisa e non lo
+sovrascrive: decidi tu salvando a mano. I documenti senza nome non si salvano da soli. Si spegne
+da Impostazioni, Generale.
+
 ## Git
 
 È un plugin incluso e usa il comando `git` installato, con la tua configurazione. I comandi
@@ -58,9 +65,37 @@ cronologia ne mostra il contenuto.
 
 ## Pannelli
 
-I pulsanti a sinistra aprono e chiudono i pannelli, agganciati a sinistra, a destra o in basso.
-Su ogni lato se ne vede uno alla volta e il bordo si trascina per ridimensionarlo. Pannelli
-aperti e misure vengono ricordati. Esc riporta il cursore dal pannello all'editor.
+Le icone sui bordi aprono e chiudono i pannelli. Per spostarne uno trascina la sua icona, o la
+sua intestazione, a sinistra, a destra o in basso; oppure fai clic destro sull'icona. Il bordo si
+trascina per ridimensionarlo. Posizioni, misure e pannelli aperti vengono ricordati. Esc riporta
+il cursore dal pannello all'editor.
+
+## Esecuzione
+
+Il selettore accanto alle schede sceglie cosa eseguire. `cargo run`, `cargo test` e gli script di
+`package.json` sono riconosciuti da soli; le altre configurazioni (comando, cartella, variabili
+d'ambiente) si creano con la matita e finiscono in `.developme/run.json`, condivisibile con git.
+
+| Azione | Linux e Windows | macOS |
+|---|---|---|
+| Esegui | shift+F10 | ctrl+R |
+| Scegli cosa eseguire | alt+shift+F10 | ctrl+alt+R |
+| Ferma; una seconda volta forza | ctrl+F2 | cmd+F2 |
+| Pannello Esecuzione | alt+4 | cmd+4 |
+
+L'output non è un terminale: i programmi che chiedono input da tastiera non funzionano. Uscendo
+dall'editor, i programmi avviati si fermano.
+
+## Docker
+
+Il pannello Docker (alt+8, cmd+8 su macOS) elenca container e immagini; un clic propone cosa
+farne. Se il progetto ha un file Compose compaiono i pulsanti per avviarlo e fermarlo. Usa il
+comando `docker` installato e, finché non apri il pannello, non esegue nulla.
+
+## Impostazioni
+
+Da File, Impostazioni si regolano interfaccia, editor, font, salvataggio, temi, scorciatoie e
+plugin attivi. Tutto è in `settings.json`, che si apre da Generale e si applica appena salvato.
 
 ## Temi
 
@@ -77,6 +112,7 @@ configurazione del sistema (`~/.config` su Linux).
 |---|---|
 | `crates/core` | Testo, cursore, annulla, file. Nessuna dipendenza dalla UI |
 | `crates/plugin-api` | Contratto dei plugin e `PluginHost` |
+| `crates/plugins/docker` | Container, immagini e Compose |
 | `crates/plugins/git` | Integrazione con git |
 | `crates/plugins/text-tools` | Plugin di esempio |
 | `crates/app` | Finestra, progetto, schede, menu, impostazioni |

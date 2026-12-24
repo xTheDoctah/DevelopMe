@@ -10,7 +10,7 @@ use std::{
 use developme_core::{Document, TextEdit};
 use developme_plugin_api::{
     Action as PluginAction, Choice, DockSide, DocumentSnapshot, Event, FileMark, PanelEvent,
-    PluginHost, Process, Response,
+    PluginHost, Process, ProcessOutput, Response,
 };
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, PromptButton,
@@ -19,13 +19,18 @@ use gpui::{
 
 use crate::{
     commands::{self, *},
-    docks::{Layout, PROJECT, Tool},
+    console::{ConsoleFinished, ConsoleSpec, ConsoleView},
+    docks::{Layout, PROJECT, RUN, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
-    frame, menu_bar,
+    frame,
+    icons::{self, icon},
+    menu_bar,
     palette::{Palette, PaletteEvent, PaletteItem},
     panel_view::{PanelView, PanelViewEvent},
     process,
+    run::{self, RunConfiguration},
+    run_settings::{RunSettings, RunSettingsEvent},
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
     text_prompt::{TextPrompt, TextPromptEvent},
@@ -42,6 +47,8 @@ struct Message {
 struct Tab {
     editor: Entity<Editor>,
     _changed: Subscription,
+    /// Il salvataggio automatico è fallito: non riprova finché non si salva a mano.
+    autosave_failed: bool,
 }
 
 pub struct Workspace {
@@ -57,11 +64,19 @@ pub struct Workspace {
     pub palette: Option<(Entity<Palette>, Subscription)>,
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
     pub prompt: Option<(Entity<TextPrompt>, Subscription)>,
+    pub run_settings: Option<(Entity<RunSettings>, Subscription)>,
+    pub console: Entity<ConsoleView>,
+    _console_finished: Subscription,
+    /// Le configurazioni salvate, poi quelle riconosciute dal progetto.
+    configurations: Vec<RunConfiguration>,
+    selected_run: Option<String>,
     plugins: PluginHost,
     /// Testi fissi nella barra di stato, per plugin.
     plugin_status: BTreeMap<String, String>,
     file_marks: BTreeMap<String, Vec<FileMark>>,
     message: Option<Message>,
+    /// Riparte a ogni modifica.
+    autosave_timer: Option<Task<()>>,
     /// Una finestra di dialogo è aperta: non aprirne altre.
     prompting: bool,
     title: String,
@@ -94,12 +109,15 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_all(window, cx);
+            } else {
+                this.autosave(window, cx);
             }
         });
 
         let mut tools = vec![Tool {
             id: PROJECT.into(),
             title: "Progetto".into(),
+            icon: icons::PROJECT.into(),
             side: DockSide::Left,
             panel: None,
         }];
@@ -117,31 +135,53 @@ impl Workspace {
             tools.push(Tool {
                 id: format!("{}.{}", manifest.id, panel.id),
                 title: panel.title.clone(),
+                icon: match panel.icon.as_str() {
+                    "" => icons::PLUGIN.into(),
+                    icon => icon.into(),
+                },
                 side: panel.side,
                 panel: Some((view, subscription)),
             });
         }
+
+        tools.push(Tool {
+            id: RUN.into(),
+            title: "Esecuzione".into(),
+            icon: icons::RUN_PANEL.into(),
+            side: DockSide::Bottom,
+            panel: None,
+        });
+        let console = cx.new(ConsoleView::new);
+        let console_finished = cx.subscribe_in(&console, window, Self::console_finished);
+        let session = cx.global::<Settings>().session();
 
         let mut this = Self {
             tabs: Vec::new(),
             active: 0,
             tree: None,
             tools,
-            layout: Layout::default(),
+            layout: session.layout,
             resizing: None,
             open_menu: None,
             palette: None,
             settings: None,
             prompt: None,
+            run_settings: None,
+            console,
+            _console_finished: console_finished,
+            configurations: Vec::new(),
+            selected_run: session.selected_run,
             plugins,
             plugin_status: BTreeMap::new(),
             file_marks: BTreeMap::new(),
             message: None,
+            autosave_timer: None,
             prompting: false,
             title: String::new(),
             keeps_session: false,
             _activation: activation,
         };
+        this.arrange_tools();
         this.add_tab(Document::default(), window, cx);
         match path {
             Some(path) if path.is_dir() => this.show_folder(&path, window, cx),
@@ -150,7 +190,10 @@ impl Workspace {
                 this.layout.dock_mut(DockSide::Left).open = None;
                 this.open_path(&path, true, window, cx)
             }
-            None => this.restore_session(window, cx),
+            None if cx.global::<Settings>().preferences().reopen_project => {
+                this.restore_session(window, cx)
+            }
+            None => this.keeps_session = true,
         }
         this.keeps_session = this.keeps_session || this.tree.is_some();
         let problems = cx.global::<Settings>().problems.join(" · ");
@@ -158,6 +201,14 @@ impl Workspace {
             this.show(problems, true, cx);
         }
         this.save_session(cx);
+        for tool in &this.tools {
+            if let Some((panel, _)) = &tool.panel
+                && this.is_tool_open(&tool.id)
+            {
+                let panel = panel.clone();
+                cx.defer(move |cx| panel.update(cx, |panel, cx| panel.announce(cx)));
+            }
+        }
         this
     }
 
@@ -209,13 +260,17 @@ impl Workspace {
 
     fn add_tab(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| Editor::new(document, cx));
-        let changed = cx.observe_in(&editor, window, |this, _, window, cx| {
+        let changed = cx.observe_in(&editor, window, |this, editor, window, cx| {
             this.update_title(window, cx);
+            if is_modified(&editor, cx) {
+                this.schedule_autosave(window, cx);
+            }
             cx.notify();
         });
         self.tabs.push(Tab {
             editor,
             _changed: changed,
+            autosave_failed: false,
         });
         self.activate(self.tabs.len() - 1, window, cx);
     }
@@ -405,38 +460,101 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let result = self.store(editor, path, window, cx);
+        match &result {
+            Ok(()) => self.show("Salvato", false, cx),
+            Err(error) => self.show(error.clone(), true, cx),
+        }
+        result.is_ok()
+    }
+
+    fn store(
+        &mut self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         // Due schede sullo stesso file si sovrascriverebbero a vicenda.
         if let Some(index) = self.tab_with_path(path, cx)
             && self.tabs[index].editor != *editor
         {
-            self.show(
-                format!("{} è già aperto in un'altra scheda", path.display()),
-                true,
-                cx,
-            );
-            return false;
+            return Err(format!(
+                "{} è già aperto in un'altra scheda",
+                path.display()
+            ));
         }
         self.emit(Event::DocumentWillSave, editor, window, cx);
         let result = editor.update(cx, |editor, cx| {
             cx.notify();
             editor.document.save_to(path)
         });
-        match result {
-            Ok(()) => {
-                self.show("Salvato", false, cx);
-                self.document_changed(window, cx);
-                self.refresh_tree(cx);
-                self.emit(Event::DocumentSaved, editor, window, cx);
-                true
+        result.map_err(|error| format!("Impossibile salvare {}: {error}", path.display()))?;
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == *editor) {
+            tab.autosave_failed = false;
+        }
+        self.document_changed(window, cx);
+        self.refresh_tree(cx);
+        if same_file(path, &cx.global::<Settings>().path()) {
+            self.reload_settings(cx);
+        }
+        self.reload_configurations(cx);
+        self.emit(Event::DocumentSaved, editor, window, cx);
+        Ok(())
+    }
+
+    fn schedule_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seconds = cx.global::<Settings>().preferences().autosave_seconds;
+        let delay = Duration::from_secs_f32(seconds);
+        self.autosave_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update_in(cx, |this, window, cx| this.autosave(window, cx))
+                .ok();
+        }));
+    }
+
+    /// Salva i file modificati senza chiedere nulla. Salta i documenti senza percorso e
+    /// i file cambiati da altri programmi, che solo l'utente può decidere di sovrascrivere.
+    pub fn autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<Settings>().preferences().autosave {
+            self.save_quietly(window, cx);
+        }
+    }
+
+    fn save_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut failures = Vec::new();
+        for editor in self.all_editors() {
+            let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == editor) else {
+                continue;
+            };
+            if !is_modified(&editor, cx) {
+                tab.autosave_failed = false;
+                continue;
             }
-            Err(error) => {
-                self.show(
-                    format!("Impossibile salvare {}: {error}", path.display()),
-                    true,
-                    cx,
-                );
-                false
+            if tab.autosave_failed || editor.read(cx).is_composing() {
+                continue;
             }
+            let document = &editor.read(cx).document;
+            let Some(path) = document.path().map(Path::to_owned) else {
+                continue;
+            };
+            let result = if document.changed_on_disk() {
+                Err(format!(
+                    "{} è cambiato sul disco: non lo salvo da solo. Salva a mano per sovrascriverlo",
+                    name_of(document)
+                ))
+            } else {
+                self.store(&editor, &path, window, cx)
+            };
+            if let Err(error) = result {
+                failures.push(error);
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == editor) {
+                    tab.autosave_failed = true;
+                }
+            }
+        }
+        if !failures.is_empty() {
+            self.show(failures.join(" · "), true, cx);
         }
     }
 
@@ -480,6 +598,7 @@ impl Workspace {
         if self.prompting {
             return;
         }
+        self.autosave(window, cx);
         editors.retain(|editor| is_modified(editor, cx));
         if editors.is_empty() {
             then(self, window, cx);
@@ -533,6 +652,234 @@ impl Workspace {
         self.tabs.iter().map(|tab| tab.editor.clone()).collect()
     }
 
+    /// Applica `settings.json` se è stato modificato a mano.
+    fn reload_settings(&mut self, cx: &mut Context<Self>) {
+        match cx.global_mut::<Settings>().reload() {
+            Ok(false) => {}
+            Ok(true) => {
+                commands::apply(cx);
+                cx.refresh_windows();
+            }
+            Err(error) => self.show(error, true, cx),
+        }
+    }
+
+    // --- Esecuzione ---
+
+    fn project(&self, cx: &App) -> Option<PathBuf> {
+        let (tree, _) = self.tree.as_ref()?;
+        Some(tree.read(cx).root().to_owned())
+    }
+
+    fn reload_configurations(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project(cx) else {
+            self.configurations.clear();
+            return;
+        };
+        let mut configurations = match run::load(&project) {
+            Ok(configurations) => configurations,
+            Err(error) => {
+                self.show(error, true, cx);
+                Vec::new()
+            }
+        };
+        let detected = run::detect(&project).into_iter().filter(|detected| {
+            !(configurations.iter())
+                .any(|saved| saved.name == detected.name || saved.command == detected.command)
+        });
+        let detected: Vec<_> = detected.collect();
+        configurations.extend(detected);
+        self.configurations = configurations;
+        cx.notify();
+    }
+
+    fn selected_configuration(&self) -> Option<&RunConfiguration> {
+        (self.configurations.iter())
+            .find(|configuration| Some(&configuration.name) == self.selected_run.as_ref())
+            .or(self.configurations.first())
+    }
+
+    fn run_selected(&mut self, _: &RunSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_configuration().cloned();
+        let (Some(configuration), Some(project)) = (selected, self.project(cx)) else {
+            self.edit_configurations(&EditRunConfigurations, window, cx);
+            return;
+        };
+        // Si esegue ciò che si vede nell'editor, anche senza salvataggio automatico.
+        self.save_quietly(window, cx);
+        self.selected_run = Some(configuration.name.clone());
+        self.run_in_console(configuration.console(&project), window, cx);
+    }
+
+    fn run_in_console(&mut self, spec: ConsoleSpec, window: &mut Window, cx: &mut Context<Self>) {
+        self.console
+            .update(cx, |console, cx| console.run(spec, window, cx));
+        self.open_tool(RUN, window, cx);
+    }
+
+    fn console_finished(
+        &mut self,
+        _: &Entity<ConsoleView>,
+        event: &ConsoleFinished,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Il programma può aver cambiato dei file.
+        self.refresh_tree(cx);
+        self.reload_files(window, cx);
+        let callback = &event.spec.process.callback;
+        if let Some(plugin) = event.spec.plugin.as_ref().filter(|_| !callback.is_empty()) {
+            let output = ProcessOutput {
+                success: event.success,
+                ..ProcessOutput::default()
+            };
+            self.respond(plugin, callback, Response::Process(output), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_configuration(&mut self, _: &ChooseRun, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items: Vec<_> = self
+            .configurations
+            .iter()
+            .map(|configuration| PaletteItem {
+                title: configuration.name.clone().into(),
+                source: match configuration.command == configuration.name {
+                    true => "".into(),
+                    false => configuration.command.clone().into(),
+                },
+                action: Box::new(RunConfigurationNamed {
+                    name: configuration.name.clone(),
+                }),
+            })
+            .collect();
+        items.push(PaletteItem {
+            title: "Modifica configurazioni…".into(),
+            source: "".into(),
+            action: Box::new(EditRunConfigurations),
+        });
+        self.close_overlays(window, cx);
+        self.show_palette(items, "Cosa vuoi eseguire?", window, cx);
+    }
+
+    fn edit_configurations(
+        &mut self,
+        _: &EditRunConfigurations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project(cx) else {
+            self.show("Apri prima una cartella", true, cx);
+            return;
+        };
+        let configurations = match run::load(&project) {
+            Ok(configurations) => configurations,
+            // Modificarle da qui cancellerebbe il file che non si legge.
+            Err(error) => {
+                self.show(error, true, cx);
+                return;
+            }
+        };
+        let selected = (configurations.iter())
+            .position(|configuration| Some(&configuration.name) == self.selected_run.as_ref());
+        self.close_overlays(window, cx);
+        let view = cx
+            .new(|cx| RunSettings::new(project, configurations, selected.unwrap_or(0), window, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &RunSettingsEvent, window, cx| {
+                this.close_overlays(window, cx);
+                if let RunSettingsEvent::Saved(name) = event {
+                    this.selected_run = name.clone();
+                    this.reload_configurations(cx);
+                    this.reload_files(window, cx);
+                    this.refresh_tree(cx);
+                    this.save_session(cx);
+                }
+            },
+        );
+        self.run_settings = Some((view, subscription));
+        cx.notify();
+    }
+
+    /// Scelta della configurazione, avvio e arresto, accanto alle schede.
+    fn run_controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.tree.as_ref()?;
+        let colors = theme::colors(cx);
+        let running = self.console.read(cx).is_running();
+        let name = match self.selected_configuration() {
+            Some(configuration) => configuration.name.clone(),
+            None => "Configura esecuzione…".into(),
+        };
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(px(24.))
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(move |button| button.bg(colors.hover))
+        };
+        let has_configurations = !self.configurations.is_empty();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .child(
+                    button("run-choose")
+                        .max_w(px(200.))
+                        .px_2()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| match has_configurations {
+                                true => this.choose_configuration(&ChooseRun, window, cx),
+                                false => {
+                                    this.edit_configurations(&EditRunConfigurations, window, cx)
+                                }
+                            },
+                        ))
+                        .child(div().min_w_0().truncate().child(name))
+                        .when(has_configurations, |button| button.child(" ▾")),
+                )
+                .child(
+                    button("run-start")
+                        .tooltip(hint("Esegui".into()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_selected(&RunSelected, window, cx)
+                        }))
+                        .child(icon(icons::PLAY, 16., colors.added)),
+                )
+                .when(running, |controls| {
+                    controls.child(
+                        button("run-stop")
+                            .tooltip(hint("Ferma".into()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.console
+                                    .update(cx, |console, cx| console.stop_current(cx))
+                            }))
+                            .child(icon(icons::STOP, 16., colors.error)),
+                    )
+                })
+                .child(
+                    button("run-edit")
+                        .tooltip(hint("Modifica configurazioni".into()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.edit_configurations(&EditRunConfigurations, window, cx)
+                        }))
+                        .child(icon(icons::EDIT, 15., colors.muted)),
+                ),
+        )
+    }
+
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.with_changes_handled(self.all_editors(), window, cx, |_, window, _| {
             window.remove_window()
@@ -564,6 +911,7 @@ impl Workspace {
         );
         self.tree = Some((tree, subscription));
         self.keeps_session = true;
+        self.reload_configurations(cx);
         self.emit(Event::ProjectChanged, &self.editor().clone(), window, cx);
         cx.notify();
     }
@@ -576,6 +924,8 @@ impl Workspace {
 
     /// Riallinea tutto a ciò che è successo fuori dall'editor.
     pub fn refresh_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_settings(cx);
+        self.reload_configurations(cx);
         self.refresh_tree(cx);
         self.reload_files(window, cx);
         self.emit(Event::WindowActivated, &self.editor().clone(), window, cx);
@@ -596,7 +946,6 @@ impl Workspace {
     fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keeps_session = true;
         let session = cx.global::<Settings>().session();
-        self.layout = session.layout;
         // File e cartelle spariti dall'ultima volta si ignorano.
         if let Some(folder) = session.folder.filter(|folder| folder.is_dir()) {
             self.show_folder(&folder, window, cx);
@@ -631,6 +980,7 @@ impl Workspace {
             files,
             active,
             layout: self.layout.clone(),
+            selected_run: self.selected_run.clone(),
         };
         if let Err(error) = cx.global::<Settings>().save_session(&session) {
             self.show(format!("Sessione non salvata: {error}"), true, cx);
@@ -652,7 +1002,9 @@ impl Workspace {
             unsaved_files: self
                 .tabs
                 .iter()
-                .filter(|tab| is_modified(&tab.editor, cx))
+                .filter(|tab| {
+                    tab.editor.read(cx).document.path().is_some() && is_modified(&tab.editor, cx)
+                })
                 .count(),
         }
     }
@@ -683,6 +1035,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.autosave(window, cx);
         let editor = self.editor().clone();
         let snapshot = self.snapshot(&editor, cx);
         let response = self
@@ -745,6 +1098,18 @@ impl Workspace {
                 PluginAction::RunProcess(process) => {
                     self.run_process(plugin.to_owned(), process, window, cx)
                 }
+                PluginAction::RunInConsole { title, process } => {
+                    let description = [std::slice::from_ref(&process.program), &process.arguments]
+                        .concat()
+                        .join(" ");
+                    let spec = ConsoleSpec {
+                        title,
+                        description,
+                        process,
+                        plugin: Some(plugin.to_owned()),
+                    };
+                    self.run_in_console(spec, window, cx)
+                }
                 PluginAction::AskText {
                     title,
                     multiline,
@@ -784,6 +1149,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.autosave(window, cx);
         let editor = self.editor().clone();
         let snapshot = self.snapshot(&editor, cx);
         let response = self.plugins.panel_event(plugin, panel, event, &snapshot);
@@ -908,6 +1274,7 @@ impl Workspace {
         self.palette = None;
         self.settings = None;
         self.prompt = None;
+        self.run_settings = None;
         self.open_menu = None;
         window.focus(&self.editor().focus_handle(cx), cx);
         cx.notify();
@@ -995,7 +1362,7 @@ impl Workspace {
         Some(self.show_palette(items, placeholder, window, cx))
     }
 
-    fn show_palette(
+    pub fn show_palette(
         &mut self,
         items: Vec<PaletteItem>,
         placeholder: impl Into<SharedString>,
@@ -1083,15 +1450,26 @@ impl Workspace {
         });
         let tabs: Vec<_> = tabs.collect();
         div()
-            .id("tabs")
             .flex()
             .flex_none()
             .h(px(32.))
             .bg(colors.panel)
             .border_b_1()
             .border_color(colors.border)
-            .overflow_x_scroll()
-            .children(tabs)
+            .child(
+                div()
+                    .id("tabs")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .children(self.run_controls(cx))
+    }
+
+    pub fn shows_status_bar(&self, cx: &App) -> bool {
+        cx.global::<Settings>().preferences().status_bar || self.message.is_some()
     }
 
     fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
@@ -1207,7 +1585,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.text)
-            .text_size(px(13.))
+            .text_size(px(cx.global::<Settings>().preferences().ui_font_size))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &New, window, cx| {
                 this.add_tab(Document::default(), window, cx)
@@ -1226,6 +1604,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CloseFolder, window, cx| {
                 this.tree = None;
+                this.reload_configurations(cx);
                 this.document_changed(window, cx);
                 this.emit(Event::ProjectChanged, &this.editor().clone(), window, cx);
             }))
@@ -1249,6 +1628,25 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, action: &OpenFile, window, cx| {
                 this.open_path(&action.path, false, window, cx)
             }))
+            .on_action(cx.listener(|this, action: &MoveTool, window, cx| {
+                this.move_tool(&action.id, action.side, None, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusEditor, window, cx| this.close_overlays(window, cx)),
+            )
+            .on_action(cx.listener(Self::run_selected))
+            .on_action(cx.listener(Self::choose_configuration))
+            .on_action(cx.listener(Self::edit_configurations))
+            .on_action(cx.listener(|this, _: &StopRun, _, cx| {
+                this.console
+                    .update(cx, |console, cx| console.stop_current(cx))
+            }))
+            .on_action(
+                cx.listener(|this, action: &RunConfigurationNamed, window, cx| {
+                    this.selected_run = Some(action.name.clone());
+                    this.run_selected(&RunSelected, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::search_everywhere))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::open_settings))
@@ -1266,9 +1664,10 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.tool_stripe(cx))
+                    .child(self.left_stripe(cx))
                     .child(
                         div()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
@@ -1295,12 +1694,17 @@ impl Render for Workspace {
                                     )
                                     .children(self.dock(DockSide::Right, window, cx)),
                             )
-                            .children(self.dock(DockSide::Bottom, window, cx)),
-                    ),
+                            .children(self.dock(DockSide::Bottom, window, cx))
+                            .children(self.drop_zones(cx)),
+                    )
+                    .children(self.right_stripe(cx)),
             )
-            .child(self.status_bar(cx))
+            .when(self.shows_status_bar(cx), |root| {
+                root.child(self.status_bar(cx))
+            })
             .children(self.menu_dropdown(cx))
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
+            .children(self.run_settings.as_ref().map(|(view, _)| view.clone()))
             .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
             .children(self.resize_overlay(cx))

@@ -1227,14 +1227,17 @@ dependencies = [
 name = "developme"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "developme-core",
  "developme-plugin-api",
+ "developme-plugin-docker",
  "developme-plugin-git",
  "developme-plugin-text-tools",
  "dirs 7.0.0",
  "gpui",
  "gpui_platform",
  "ignore",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -1255,6 +1258,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "developme-plugin-docker"
+version = "0.1.0"
+dependencies = [
+ "developme-plugin-api",
 ]
 
 [[package]]

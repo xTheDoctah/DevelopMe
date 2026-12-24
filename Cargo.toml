@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/plugin-api", "crates/plugins/git", "crates/plugins/text-tools", "crates/app"]
+members = ["crates/core", "crates/plugin-api", "crates/plugins/docker", "crates/plugins/git", "crates/plugins/text-tools", "crates/app"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -11,13 +11,16 @@ publish = false
 [workspace.dependencies]
 developme-core = { path = "crates/core" }
 developme-plugin-api = { path = "crates/plugin-api" }
+developme-plugin-docker = { path = "crates/plugins/docker" }
 developme-plugin-git = { path = "crates/plugins/git" }
 developme-plugin-text-tools = { path = "crates/plugins/text-tools" }
+async-channel = "2"
 dirs = "7"
 gpui = "0.3.0"
 # Senza `wayland` e `x11`, su Linux l'app parte senza finestra. Altrove non hanno effetto.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 ignore = "0.4"
+libc = "0.2"
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

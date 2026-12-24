@@ -15,6 +15,9 @@ use developme_plugin_api::{
 
 use status::{ChangeKind, Status};
 
+const COMMIT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round"><circle cx="8" cy="8" r="2.7"/><path d="M1.5 8h3.8M10.7 8h3.8"/></svg>"#;
+const HISTORY_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round"><circle cx="4.5" cy="3.3" r="1.6"/><circle cx="4.5" cy="12.7" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 4.9v6.2M11.5 7.1c0 2.4-7 1.2-7 4"/></svg>"#;
+
 type Actions = Result<Vec<Action>, String>;
 
 #[derive(Default)]
@@ -53,7 +56,8 @@ impl Plugin for Git {
         } else {
             "alt"
         };
-        let panel = |id: &str, title: &str, side, key| Panel {
+        let panel = |id: &str, title: &str, icon: &str, side, key| Panel {
+            icon: icon.into(),
             id: id.into(),
             title: title.into(),
             side,
@@ -65,8 +69,8 @@ impl Plugin for Git {
             name: "Git".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             panels: vec![
-                panel("commit", "Commit", DockSide::Left, 0),
-                panel("history", "Cronologia", DockSide::Bottom, 9),
+                panel("commit", "Commit", COMMIT_ICON, DockSide::Left, 0),
+                panel("history", "Cronologia", HISTORY_ICON, DockSide::Bottom, 9),
             ],
             commands: vec![
                 command("commit", "Commit…", Some("secondary-k")),

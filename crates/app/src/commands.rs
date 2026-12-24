@@ -50,6 +50,11 @@ actions!(
         CommandPalette,
         SearchEverywhere,
         OpenSettings,
+        RunSelected,
+        ChooseRun,
+        StopRun,
+        EditRunConfigurations,
+        FocusEditor,
         Quit
     ]
 );
@@ -79,6 +84,19 @@ pub struct RunPluginCommand {
 #[action(namespace = workspace, no_json)]
 pub struct ToggleTool {
     pub id: String,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct RunConfigurationNamed {
+    pub name: String,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct MoveTool {
+    pub id: String,
+    pub side: developme_plugin_api::DockSide,
 }
 
 #[derive(Clone, PartialEq, Action)]
@@ -361,6 +379,48 @@ fn builtin() -> Vec<Command> {
         Some("cmd-shift-["),
         Box::new(PreviousTab),
     );
+    add(
+        "view.run",
+        "Pannello Esecuzione",
+        "Vista",
+        Some("alt-4"),
+        Some("cmd-4"),
+        Box::new(ToggleTool {
+            id: crate::docks::RUN.into(),
+        }),
+    );
+    add(
+        "run.run",
+        "Esegui",
+        "Esegui",
+        Some("shift-f10"),
+        Some("ctrl-r"),
+        Box::new(RunSelected),
+    );
+    add(
+        "run.choose",
+        "Scegli cosa eseguire…",
+        "Esegui",
+        Some("alt-shift-f10"),
+        Some("ctrl-alt-r"),
+        Box::new(ChooseRun),
+    );
+    add(
+        "run.stop",
+        "Ferma",
+        "Esegui",
+        Some("ctrl-f2"),
+        Some("cmd-f2"),
+        Box::new(StopRun),
+    );
+    add(
+        "run.edit",
+        "Modifica configurazioni…",
+        "Esegui",
+        None,
+        None,
+        Box::new(EditRunConfigurations),
+    );
     commands
 }
 
@@ -460,7 +520,7 @@ pub fn init(plugins: &PluginHost, cx: &mut App) {
 }
 
 /// Riregistra scorciatoie e menu dopo un cambio delle preferenze.
-fn apply(cx: &mut App) {
+pub fn apply(cx: &mut App) {
     let mut bindings = Vec::new();
     let mut problems = Vec::new();
     for (keys, action) in fixed() {
@@ -513,7 +573,7 @@ fn binding(
 
 /// Titolo e voci di ogni menu; `None` è un separatore.
 pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
-    const LAYOUT: [(&str, &[&str]); 3] = [
+    const LAYOUT: [(&str, &[&str]); 4] = [
         (
             "File",
             &[
@@ -551,14 +611,20 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
             ],
         ),
         (
+            "Esegui",
+            &["run.run", "run.choose", "run.stop", "-", "run.edit"],
+        ),
+        (
             "Vista",
             &[
                 "view.search-everywhere",
                 "view.palette",
                 "-",
-                "view.project",
                 "view.next-tab",
                 "view.previous-tab",
+                "-",
+                "view.project",
+                "view.run",
             ],
         ),
     ];
@@ -584,7 +650,6 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
     if let Some((_, view)) = menus.last_mut()
         && !panels.is_empty()
     {
-        view.push(None);
         view.extend(panels);
     }
     // Un menu per ogni plugin che ha comandi.

@@ -10,15 +10,126 @@ use gpui::{
 
 use crate::{
     commands,
-    settings::{ImportTarget, Settings},
+    settings::{ImportTarget, Preferences, Settings},
     theme::{self, Colors, Theme},
 };
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
+    General,
+    Editor,
     Themes,
     Keybindings,
+    Plugins,
 }
+
+struct PreferenceOption {
+    section: Section,
+    id: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    kind: Kind,
+}
+
+enum Kind {
+    Toggle(fn(&mut Preferences) -> &mut bool),
+    Number {
+        get: fn(&mut Preferences) -> &mut f32,
+        step: f32,
+        unit: &'static str,
+    },
+    Count(fn(&mut Preferences) -> &mut usize),
+}
+
+const OPTIONS: [PreferenceOption; 10] = [
+    PreferenceOption {
+        section: Section::General,
+        id: "ui-font-size",
+        title: "Dimensione del testo dell'interfaccia",
+        detail: "Menu, pannelli e finestre",
+        kind: Kind::Number {
+            get: |preferences| &mut preferences.ui_font_size,
+            step: 1.,
+            unit: " px",
+        },
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "status-bar",
+        title: "Barra di stato",
+        detail: "Se è nascosta, compare solo per i messaggi",
+        kind: Kind::Toggle(|preferences| &mut preferences.status_bar),
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "reopen-project",
+        title: "Riapri l'ultimo progetto",
+        detail: "All'avvio, con i file che erano aperti",
+        kind: Kind::Toggle(|preferences| &mut preferences.reopen_project),
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "autosave",
+        title: "Salvataggio automatico",
+        detail: "Dopo una pausa, quando lasci la finestra e prima di chiudere. Non sovrascrive \
+                 i file cambiati da altri programmi",
+        kind: Kind::Toggle(|preferences| &mut preferences.autosave),
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "autosave-seconds",
+        title: "Pausa prima di salvare",
+        detail: "Vale solo con il salvataggio automatico attivo",
+        kind: Kind::Number {
+            get: |preferences| &mut preferences.autosave_seconds,
+            step: 0.5,
+            unit: " s",
+        },
+    },
+    PreferenceOption {
+        section: Section::Editor,
+        id: "editor-font-size",
+        title: "Dimensione del font",
+        detail: "",
+        kind: Kind::Number {
+            get: |preferences| &mut preferences.editor_font_size,
+            step: 1.,
+            unit: " px",
+        },
+    },
+    PreferenceOption {
+        section: Section::Editor,
+        id: "line-height",
+        title: "Altezza della riga",
+        detail: "Rispetto al font",
+        kind: Kind::Number {
+            get: |preferences| &mut preferences.line_height,
+            step: 0.1,
+            unit: "×",
+        },
+    },
+    PreferenceOption {
+        section: Section::Editor,
+        id: "tab-width",
+        title: "Larghezza del rientro",
+        detail: "Spazi inseriti con Tab e larghezza dei caratteri di tabulazione",
+        kind: Kind::Count(|preferences| &mut preferences.tab_width),
+    },
+    PreferenceOption {
+        section: Section::Editor,
+        id: "line-numbers",
+        title: "Numeri di riga",
+        detail: "",
+        kind: Kind::Toggle(|preferences| &mut preferences.line_numbers),
+    },
+    PreferenceOption {
+        section: Section::Editor,
+        id: "highlight-line",
+        title: "Evidenzia la riga corrente",
+        detail: "",
+        kind: Kind::Toggle(|preferences| &mut preferences.highlight_current_line),
+    },
+];
 
 pub struct SettingsClosed;
 
@@ -40,7 +151,7 @@ impl SettingsView {
         let message = (!problems.is_empty()).then(|| (problems.join(" · ").into(), true));
         Self {
             focus: cx.focus_handle(),
-            section: Section::Themes,
+            section: Section::General,
             recording: None,
             message,
         }
@@ -176,6 +287,159 @@ impl SettingsView {
     }
 
     // --- Disegno ---
+
+    /// Righe con un interruttore o un numero, dalla tabella [`OPTIONS`].
+    fn options(
+        &self,
+        section: Section,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut preferences = cx.global::<Settings>().preferences().clone();
+        let mut rows = Vec::new();
+        for option in OPTIONS.iter().filter(|option| option.section == section) {
+            let id = option.id;
+            let control = match option.kind {
+                Kind::Toggle(get) => toggle(id, *get(&mut preferences), colors)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(cx, |preferences| {
+                            let value = get(preferences);
+                            *value = !*value;
+                        })
+                    }))
+                    .into_any_element(),
+                Kind::Number { get, step, unit } => {
+                    let value = *get(&mut preferences);
+                    let change = move |step: f32| {
+                        move |preferences: &mut Preferences| {
+                            let value = get(preferences);
+                            *value = ((*value + step) * 100.).round() / 100.;
+                        }
+                    };
+                    stepper(id, format!("{value}{unit}"), step, colors, change, cx)
+                }
+                Kind::Count(get) => {
+                    let value = *get(&mut preferences);
+                    let change = move |step: f32| {
+                        move |preferences: &mut Preferences| {
+                            let value = get(preferences);
+                            *value = value.saturating_add_signed(step as isize);
+                        }
+                    };
+                    stepper(id, value.to_string(), 1., colors, change, cx)
+                }
+            };
+            rows.push(option_row(option.title, option.detail, colors).child(control));
+        }
+        div().flex().flex_col().children(rows)
+    }
+
+    fn general(&self, colors: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("general")
+            .size_full()
+            .overflow_y_scroll()
+            .child(self.options(Section::General, colors, cx))
+            .child(
+                option_row(
+                    "File delle impostazioni",
+                    "Contiene ogni valore, comprese scorciatoie e font. Le modifiche valgono appena lo salvi.",
+                    colors,
+                )
+                .child(button("open-settings-file", "Apri", colors).debug_selector(|| "open-settings-file".into()).on_click(cx.listener(
+                    |this, _, window, cx| match cx.global::<Settings>().ensure_file() {
+                        Ok(path) => {
+                            cx.emit(SettingsClosed);
+                            window.dispatch_action(Box::new(commands::OpenFile { path }), cx);
+                        }
+                        Err(error) => this.report(Err(error), cx),
+                    },
+                ))),
+            )
+    }
+
+    fn editor(&self, colors: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let current = cx.global::<Settings>().editor_font().to_owned();
+        let mut fonts: Vec<_> = cx.text_system().all_font_names();
+        fonts.retain(|name| {
+            const HINTS: [&str; 8] = [
+                "Mono", "Code", "Courier", "Consol", "Menlo", "Monaco", "Fixed", "Terminal",
+            ];
+            *name == current || HINTS.iter().any(|hint| name.contains(hint))
+        });
+        fonts.sort();
+        fonts.dedup();
+        let fonts = fonts.into_iter().enumerate().map(|(index, name)| {
+            let selected = name == current;
+            let chosen = name.clone();
+            div()
+                .id(("font", index))
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .font_family(name.clone())
+                .when(selected, |row| row.bg(colors.selection))
+                .hover(move |row| row.bg(colors.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let chosen = chosen.clone();
+                    this.change(cx, |preferences| preferences.editor_font = Some(chosen))
+                }))
+                .child(name)
+        });
+        let fonts: Vec<_> = fonts.collect();
+        div()
+            .id("editor-options")
+            .size_full()
+            .overflow_y_scroll()
+            .child(self.options(Section::Editor, colors, cx))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .child("Font")
+                    .child(div().mt_1().children(fonts)),
+            )
+    }
+
+    fn plugins(&self, colors: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let settings = cx.global::<Settings>();
+        let mut rows = Vec::new();
+        for (index, (id, name)) in settings.plugins.clone().into_iter().enumerate() {
+            let enabled = !cx
+                .global::<Settings>()
+                .preferences()
+                .disabled_plugins
+                .contains(&id);
+            rows.push(option_row(name, "Vale dal prossimo avvio", colors).child(
+                toggle(("plugin", index), enabled, colors).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.change(cx, |preferences| {
+                            if enabled {
+                                preferences.disabled_plugins.insert(id.clone());
+                            } else {
+                                preferences.disabled_plugins.remove(&id);
+                            }
+                        })
+                    },
+                )),
+            ));
+        }
+        div()
+            .id("plugins")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+    }
+
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {
+        self.message = None;
+        if let Err(error) = cx.global_mut::<Settings>().change(change) {
+            self.message = Some((error.into(), true));
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
 
     fn section_button(
         &self,
@@ -333,7 +597,65 @@ impl SettingsView {
     }
 }
 
-fn button(
+fn option_row(title: impl Into<SharedString>, detail: &'static str, colors: Colors) -> gpui::Div {
+    div().flex().items_center().gap_4().px_3().py_2().child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(title.into())
+            .when(!detail.is_empty(), |text| {
+                text.child(div().text_color(colors.muted).child(detail))
+            }),
+    )
+}
+
+fn toggle(
+    id: impl Into<gpui::ElementId>,
+    value: bool,
+    colors: Colors,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    button(id, if value { "Attivo" } else { "Spento" }, colors)
+        .debug_selector(|| selector)
+        .flex_none()
+        .w(px(90.))
+        .when(value, |button| button.bg(colors.selection))
+}
+
+/// Un valore con i pulsanti per diminuirlo e aumentarlo.
+fn stepper<C: FnOnce(&mut Preferences) + 'static>(
+    id: &'static str,
+    value: String,
+    step: f32,
+    colors: Colors,
+    change: impl Fn(f32) -> C + Copy + 'static,
+    cx: &mut Context<SettingsView>,
+) -> gpui::AnyElement {
+    let part = |suffix: &str, label: &'static str, step: f32| {
+        let selector = format!("{id}-{suffix}");
+        button(
+            gpui::ElementId::Name(selector.clone().into()),
+            label,
+            colors,
+        )
+        .debug_selector(|| selector)
+        .w(px(26.))
+        .on_click(cx.listener(move |this, _, _, cx| this.change(cx, change(step))))
+    };
+    let (less, more) = (part("less", "−", -step), part("more", "+", step));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .child(less)
+        .child(div().w(px(56.)).flex().justify_center().child(value))
+        .child(more)
+        .into_any_element()
+}
+
+pub fn button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     colors: Colors,
@@ -361,7 +683,18 @@ impl Focusable for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
+        let sections = [
+            (Section::General, "Generale"),
+            (Section::Editor, "Editor"),
+            (Section::Themes, "Temi"),
+            (Section::Keybindings, "Scorciatoie"),
+            (Section::Plugins, "Plugin"),
+        ]
+        .map(|(section, title)| self.section_button(section, title, colors, cx));
         let content = match self.section {
+            Section::General => self.general(colors, cx).into_any_element(),
+            Section::Editor => self.editor(colors, cx).into_any_element(),
+            Section::Plugins => self.plugins(colors, cx).into_any_element(),
             Section::Themes => self.themes(colors, cx).into_any_element(),
             Section::Keybindings => self.keybindings(colors, cx).into_any_element(),
         };
@@ -424,13 +757,7 @@ impl Render for SettingsView {
                                     .p_2()
                                     .border_r_1()
                                     .border_color(colors.border)
-                                    .child(self.section_button(Section::Themes, "Temi", colors, cx))
-                                    .child(self.section_button(
-                                        Section::Keybindings,
-                                        "Scorciatoie",
-                                        colors,
-                                        cx,
-                                    )),
+                                    .children(sections),
                             )
                             .child(div().flex_1().min_w_0().min_h_0().p_2().child(content)),
                     )

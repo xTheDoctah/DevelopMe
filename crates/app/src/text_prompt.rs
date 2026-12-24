@@ -1,12 +1,11 @@
 //! Richiesta di un testo, per esempio un messaggio di commit.
 
-use developme_core::Document;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     SharedString, Window, div, prelude::*, px, relative,
 };
 
-use crate::{commands::Newline, editor::Editor, theme};
+use crate::{commands::Newline, editor::Editor, settings::Settings, theme};
 
 pub enum TextPromptEvent {
     Dismissed,
@@ -23,7 +22,7 @@ impl EventEmitter<TextPromptEvent> for TextPrompt {}
 
 impl TextPrompt {
     pub fn new(title: String, multiline: bool, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| Editor::new(Document::default(), cx));
+        let editor = cx.new(|cx| Editor::field("", cx));
         Self {
             title: title.into(),
             multiline,
@@ -56,6 +55,7 @@ impl Focusable for TextPrompt {
 impl Render for TextPrompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
+        let line_height = cx.global::<Settings>().preferences().editor_line_height();
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -105,7 +105,7 @@ impl Render for TextPrompt {
                     .child(self.title.clone())
                     .child(
                         div()
-                            .h(px(if self.multiline { 170. } else { 23. }))
+                            .h(line_height * if self.multiline { 8. } else { 1. } + px(2.))
                             .border_1()
                             .border_color(colors.border)
                             .child(self.editor.clone()),

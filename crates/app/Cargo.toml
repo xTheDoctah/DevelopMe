@@ -7,14 +7,19 @@ publish.workspace = true
 [dependencies]
 developme-core.workspace = true
 developme-plugin-api.workspace = true
+developme-plugin-docker.workspace = true
 developme-plugin-git.workspace = true
 developme-plugin-text-tools.workspace = true
+async-channel.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 ignore.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

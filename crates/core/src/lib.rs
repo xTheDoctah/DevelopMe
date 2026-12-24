@@ -11,5 +11,3 @@ pub use display::DisplayLine;
 pub use document::{Document, EditError, EditKind, Selection, TextEdit};
 pub use file::{LineEnding, write as write_file};
 pub use movement::Movement;
-
-pub const TAB_WIDTH: usize = 4;

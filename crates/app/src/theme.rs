@@ -8,9 +8,6 @@ use serde::Deserialize;
 
 use crate::settings::Settings;
 
-pub const FONT_SIZE: f32 = 14.;
-pub const LINE_HEIGHT: f32 = 21.;
-
 macro_rules! colors {
     ($($name:ident: $dark:literal, $light:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq)]

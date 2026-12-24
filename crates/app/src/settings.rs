@@ -1,25 +1,76 @@
 //! Preferenze, temi e sessione, salvati nella cartella di configurazione dell'utente.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
 
 use developme_core::write_file;
-use gpui::{App, Global};
+use gpui::{App, Global, Pixels, px};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::docks::Layout;
 use crate::theme::{self, Theme};
 
 /// Contenuto di `settings.json`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Preferences {
-    theme: Option<String>,
+pub struct Preferences {
+    pub theme: Option<String>,
+    pub ui_font_size: f32,
+    pub status_bar: bool,
+    /// `None` sceglie il primo font adatto installato.
+    pub editor_font: Option<String>,
+    pub editor_font_size: f32,
+    /// Altezza della riga rispetto al font.
+    pub line_height: f32,
+    pub tab_width: usize,
+    pub line_numbers: bool,
+    pub highlight_current_line: bool,
+    pub autosave: bool,
+    pub autosave_seconds: f32,
+    pub reopen_project: bool,
+    pub disabled_plugins: BTreeSet<String>,
     /// Solo le scorciatoie cambiate. `null` significa "nessuna scorciatoia".
-    keybindings: BTreeMap<String, Option<String>>,
+    pub keybindings: BTreeMap<String, Option<String>>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            ui_font_size: 13.,
+            status_bar: true,
+            editor_font: None,
+            editor_font_size: 14.,
+            line_height: 1.5,
+            tab_width: 4,
+            line_numbers: true,
+            highlight_current_line: true,
+            autosave: true,
+            autosave_seconds: 2.,
+            reopen_project: true,
+            disabled_plugins: BTreeSet::new(),
+            keybindings: BTreeMap::new(),
+        }
+    }
+}
+
+impl Preferences {
+    /// Il file si può scrivere a mano: valori assurdi renderebbero l'editor inutilizzabile.
+    fn clamped(mut self) -> Self {
+        self.ui_font_size = self.ui_font_size.clamp(10., 20.);
+        self.editor_font_size = self.editor_font_size.clamp(8., 40.);
+        self.line_height = self.line_height.clamp(1., 3.);
+        self.tab_width = self.tab_width.clamp(1, 16);
+        self.autosave_seconds = self.autosave_seconds.clamp(0.5, 60.);
+        self
+    }
+
+    pub fn editor_line_height(&self) -> Pixels {
+        px((self.editor_font_size * self.line_height).round())
+    }
 }
 
 /// Contenuto di `session.json`: cosa riaprire al prossimo avvio.
@@ -30,6 +81,7 @@ pub struct Session {
     pub files: Vec<PathBuf>,
     pub active: usize,
     pub layout: Layout,
+    pub selected_run: Option<String>,
 }
 
 struct LoadedTheme {
@@ -44,7 +96,10 @@ pub struct Settings {
     /// `settings.json` esiste ma non si legge: non va sovrascritto.
     unreadable: bool,
     themes: Vec<LoadedTheme>,
-    pub font: String,
+    /// Font dell'editor se le preferenze non ne indicano uno.
+    default_font: String,
+    /// Identificatore e nome di ogni plugin incluso, anche se disattivato.
+    pub plugins: Vec<(String, String)>,
     /// Problemi trovati al caricamento, da mostrare all'utente.
     pub problems: Vec<String>,
 }
@@ -64,21 +119,39 @@ pub fn default_directory() -> PathBuf {
 }
 
 impl Settings {
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self {
+            directory: PathBuf::new(),
+            preferences: Preferences::default(),
+            unreadable: true,
+            themes: Vec::new(),
+            default_font: String::new(),
+            plugins: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+
     pub fn load(directory: PathBuf, cx: &App) -> Self {
         let mut problems = Vec::new();
-        let (preferences, unreadable) = match read_json(&directory.join("settings.json")) {
-            Ok(preferences) => (preferences.unwrap_or_default(), false),
-            Err(error) => {
-                problems.push(format!("settings.json: {error}"));
-                (Preferences::default(), true)
-            }
-        };
+        let (preferences, unreadable) =
+            match read_json::<Preferences>(&directory.join("settings.json")) {
+                Ok(preferences) => (
+                    preferences.map_or_else(Preferences::default, Preferences::clamped),
+                    false,
+                ),
+                Err(error) => {
+                    problems.push(format!("settings.json: {error}"));
+                    (Preferences::default(), true)
+                }
+            };
         let mut settings = Self {
             directory,
             preferences,
             unreadable,
             themes: Vec::new(),
-            font: theme::monospace_font(cx),
+            default_font: theme::monospace_font(cx),
+            plugins: Vec::new(),
             problems,
         };
         settings.reload_themes();
@@ -94,14 +167,51 @@ impl Settings {
         if self.unreadable {
             return Err("settings.json contiene errori: correggilo e riavvia".into());
         }
-        write_json(&self.directory.join("settings.json"), &self.preferences)
+        write_json(&self.path(), &self.preferences)
     }
 
     /// Modifica le preferenze solo se si riesce a salvarle.
-    fn change(&mut self, change: impl FnOnce(&mut Preferences)) -> Result<(), String> {
+    pub fn change(&mut self, change: impl FnOnce(&mut Preferences)) -> Result<(), String> {
         let previous = self.preferences.clone();
         change(&mut self.preferences);
+        self.preferences = std::mem::take(&mut self.preferences).clamped();
         self.save().inspect_err(|_| self.preferences = previous)
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.directory.join("settings.json")
+    }
+
+    pub fn preferences(&self) -> &Preferences {
+        &self.preferences
+    }
+
+    pub fn editor_font(&self) -> &str {
+        self.preferences
+            .editor_font
+            .as_deref()
+            .unwrap_or(&self.default_font)
+    }
+
+    /// Rilegge `settings.json` se è cambiato. Con un errore restano i valori in uso.
+    pub fn reload(&mut self) -> Result<bool, String> {
+        let read = read_json::<Preferences>(&self.path());
+        self.unreadable = read.is_err();
+        let new = read
+            .map_err(|error| format!("settings.json: {error}"))?
+            .map_or_else(Preferences::default, Preferences::clamped);
+        let changed = new != self.preferences;
+        self.preferences = new;
+        Ok(changed)
+    }
+
+    /// Crea `settings.json` con tutti i valori attuali, così si vede cosa si può cambiare.
+    pub fn ensure_file(&self) -> Result<PathBuf, String> {
+        let path = self.path();
+        if !path.exists() {
+            self.save()?;
+        }
+        Ok(path)
     }
 
     // --- Temi ---

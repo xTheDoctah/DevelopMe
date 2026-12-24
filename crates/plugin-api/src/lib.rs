@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use host::{PluginHost, RegisterError};
 
 /// Aumenta a ogni modifica incompatibile di questo crate.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -32,6 +32,9 @@ pub struct Panel {
     /// Unico dentro il plugin.
     pub id: String,
     pub title: String,
+    /// Sorgente SVG. Conta solo la forma: il colore lo dà il tema.
+    pub icon: String,
+    /// Posizione iniziale. L'utente può spostarlo.
     pub side: DockSide,
     /// Scorciatoia che lo mostra o lo nasconde.
     pub default_keys: Option<String>,
@@ -75,6 +78,8 @@ pub struct PanelButton {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanelEvent {
+    /// Il pannello è appena diventato visibile.
+    Shown,
     RowActivated(String),
     ButtonPressed {
         button: String,
@@ -151,6 +156,12 @@ pub enum Action {
     /// Esegue un programma in background, poi chiama `on_response` con
     /// [`Response::Process`].
     RunProcess(Process),
+    /// Esegue un programma mostrandone l'output nel pannello Esecuzione. Alla fine, se
+    /// `callback` non è vuoto, chiama `on_response`: l'output resta solo nel pannello.
+    RunInConsole {
+        title: String,
+        process: Process,
+    },
     /// Chiede un testo. Se l'utente conferma, chiama `on_response` con [`Response::Text`].
     AskText {
         title: String,

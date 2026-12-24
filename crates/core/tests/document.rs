@@ -111,9 +111,9 @@ fn newline_indent_and_outdent() {
 
     let mut document = Document::new("a\n\nb\nc");
     document.set_selection(Selection { anchor: 0, head: 5 });
-    document.indent();
+    document.indent(4);
     assert_eq!(document.text(), "    a\n\n    b\nc");
-    document.outdent();
+    document.outdent(4);
     assert_eq!(document.text(), "a\n\nb\nc");
     document.undo();
     document.undo();
@@ -255,4 +255,40 @@ fn reload_takes_external_changes_but_never_drops_edits() {
     fs::write(&path, "altro").unwrap();
     assert!(!document.reload().unwrap());
     assert_eq!(document.text(), "tre!");
+}
+
+#[test]
+fn external_changes_are_noticed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.txt");
+    let mut document = Document::new_at(&path);
+    assert!(!document.changed_on_disk());
+    fs::write(&path, "altri").unwrap();
+    assert!(document.changed_on_disk());
+    document.save_to(&path).unwrap();
+    assert!(!document.changed_on_disk());
+    fs::remove_file(&path).unwrap();
+    assert!(document.changed_on_disk());
+}
+
+#[test]
+fn logs_grow_only_from_the_end() {
+    let mut log = Document::log();
+    log.append("uno\n10%", 1000);
+    log.append("\r100%\nfine", 1000);
+    assert_eq!(log.text(), "uno\n100%\nfine");
+    log.insert("x", EditKind::Typing);
+    assert_eq!(log.text(), "uno\n100%\nfine");
+    assert_eq!(log.selection(), Selection::cursor(log.len()));
+
+    // Chi legge più su resta dov'è.
+    log.set_selection(Selection::cursor(4));
+    log.append("\naltro", 1000);
+    assert_eq!(log.selection(), Selection::cursor(4));
+    log.append("\nultima", 20);
+    assert!(
+        log.len() <= 20 && log.text().ends_with("ultima"),
+        "{:?}",
+        log.text()
+    );
 }

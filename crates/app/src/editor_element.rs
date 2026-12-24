@@ -10,7 +10,11 @@ use gpui::{
     size,
 };
 
-use crate::{editor::Editor, theme};
+use crate::{
+    editor::Editor,
+    settings::{Preferences, Settings},
+    theme,
+};
 
 const GUTTER_PADDING: Pixels = px(16.);
 const CURSOR_WIDTH: Pixels = px(2.);
@@ -24,6 +28,7 @@ struct VisibleLine {
 pub struct EditorLayout {
     /// Area del testo, senza i numeri di riga.
     text_bounds: Bounds<Pixels>,
+    pub line_height: Pixels,
     scroll_top: f64,
     scroll_left: Pixels,
     first_line: usize,
@@ -32,11 +37,11 @@ pub struct EditorLayout {
 
 impl EditorLayout {
     pub fn visible_rows(&self) -> usize {
-        (self.text_bounds.size.height / px(theme::LINE_HEIGHT)) as usize
+        (self.text_bounds.size.height / self.line_height) as usize
     }
 
     pub fn offset_at(&self, position: Point<Pixels>, document: &Document) -> Option<usize> {
-        let rows = (position.y - self.text_bounds.top()) / px(theme::LINE_HEIGHT);
+        let rows = (position.y - self.text_bounds.top()) / self.line_height;
         let row = self.scroll_top + f64::from(rows);
         if row < 0. {
             return Some(0);
@@ -71,7 +76,7 @@ impl EditorLayout {
     }
 
     fn row_top(&self, row: usize) -> Pixels {
-        self.text_bounds.top() + px(((row as f64 - self.scroll_top) as f32) * theme::LINE_HEIGHT)
+        self.text_bounds.top() + self.line_height * ((row as f64 - self.scroll_top) as f32)
     }
 }
 
@@ -137,8 +142,10 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Prepaint {
         let colors = theme::colors(cx);
-        self.editor
-            .update(cx, |editor, _| prepaint(editor, bounds, colors, window))
+        let preferences = cx.global::<Settings>().preferences().clone();
+        self.editor.update(cx, |editor, _| {
+            prepaint(editor, bounds, colors, &preferences, window)
+        })
     }
 
     fn paint(
@@ -167,7 +174,7 @@ impl Element for EditorElement {
         }
 
         let layout = &prepaint.layout;
-        let line_height = px(theme::LINE_HEIGHT);
+        let line_height = layout.line_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if let Some(quad) = prepaint.current_line.take() {
                 window.paint_quad(quad);
@@ -213,11 +220,12 @@ fn prepaint(
     editor: &mut Editor,
     bounds: Bounds<Pixels>,
     colors: theme::Colors,
+    preferences: &Preferences,
     window: &mut Window,
 ) -> Prepaint {
-    let line_height = px(theme::LINE_HEIGHT);
+    let line_height = preferences.editor_line_height();
     let style = window.text_style();
-    let font_size = px(theme::FONT_SIZE);
+    let font_size = px(preferences.editor_font_size);
     let shape = |text: String, color: gpui::Rgba, marked: Option<std::ops::Range<usize>>| {
         let run = TextRun {
             len: text.len(),
@@ -261,7 +269,12 @@ fn prepaint(
     let document = &editor.document;
     let line_count = document.line_count();
     let digits = line_count.to_string().len().max(3);
-    let gutter = shape("0".repeat(digits), colors.muted, None).width() + GUTTER_PADDING * 2.;
+    let numbered = editor.gutter && preferences.line_numbers;
+    let gutter = if numbered {
+        shape("0".repeat(digits), colors.muted, None).width() + GUTTER_PADDING * 2.
+    } else {
+        GUTTER_PADDING / 2.
+    };
     let text_bounds = Bounds::from_corners(
         point((bounds.left() + gutter).min(bounds.right()), bounds.top()),
         bounds.bottom_right(),
@@ -281,7 +294,7 @@ fn prepaint(
     let lines: Vec<_> = (first_line..last_line)
         .map(|row| {
             let text = document.line_text(row);
-            let display = DisplayLine::new(&text);
+            let display = DisplayLine::new(&text, preferences.tab_width);
             let start = document.line_start(row);
             let marked = editor.marked.as_ref().and_then(|marked| {
                 let from = marked.start.max(start);
@@ -326,6 +339,7 @@ fn prepaint(
 
     let layout = EditorLayout {
         text_bounds,
+        line_height,
         scroll_top: editor.scroll_top,
         scroll_left: editor.scroll_left,
         first_line,
@@ -375,7 +389,8 @@ fn prepaint(
             colors.accent,
         )
     });
-    let current_line = (range.is_empty() && cursor_x.is_some()).then(|| {
+    let highlighted = editor.gutter && preferences.highlight_current_line;
+    let current_line = (highlighted && range.is_empty() && cursor_x.is_some()).then(|| {
         fill(
             Bounds::new(
                 point(bounds.left(), layout.row_top(cursor_row)),
@@ -385,6 +400,7 @@ fn prepaint(
         )
     });
     let numbers = (first_line..last_line)
+        .filter(|_| numbered)
         .map(|row| {
             let color = if row == cursor_row {
                 colors.text
@@ -398,6 +414,7 @@ fn prepaint(
     // Serve sia al disegno sia, dopo, a mouse e IME.
     editor.layout = Some(EditorLayout {
         text_bounds: layout.text_bounds,
+        line_height,
         scroll_top: layout.scroll_top,
         scroll_left: layout.scroll_left,
         first_line,

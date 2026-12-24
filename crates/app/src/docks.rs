@@ -2,15 +2,23 @@
 
 use developme_plugin_api::DockSide;
 use gpui::{
-    AnyElement, Context, CursorStyle, Entity, MouseButton, MouseMoveEvent, Pixels, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, AnyView, App, Context, CursorStyle, Div, Entity, MouseButton, MouseMoveEvent,
+    Pixels, Stateful, Subscription, Window, div, prelude::*, px, relative,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{commands::OpenFolder, panel_view::PanelView, theme, workspace::Workspace};
+use crate::{
+    commands::{self, MoveTool, OpenFolder},
+    icons::icon,
+    palette::PaletteItem,
+    panel_view::PanelView,
+    theme,
+    workspace::Workspace,
+};
 
 pub const PROJECT: &str = "project";
-const STRIPE_WIDTH: Pixels = px(72.);
+pub const RUN: &str = "run";
+const STRIPE_WIDTH: Pixels = px(38.);
 const STATUS_HEIGHT: Pixels = px(26.);
 const MIN_SIZE: f32 = 120.;
 
@@ -37,6 +45,8 @@ pub struct Layout {
     left: Dock,
     right: Dock,
     bottom: Dock,
+    /// Pannelli in ordine, con il lato scelto dall'utente.
+    places: Vec<(String, DockSide)>,
 }
 
 impl Default for Layout {
@@ -49,6 +59,7 @@ impl Default for Layout {
             left,
             right: Dock::default(),
             bottom: Dock::default(),
+            places: Vec::new(),
         }
     }
 }
@@ -71,16 +82,144 @@ impl Layout {
     }
 }
 
+/// Un pannello trascinato con il mouse. Disegna anche l'icona che segue il puntatore.
+#[derive(Clone)]
+struct DraggedTool {
+    id: String,
+    title: String,
+    icon: String,
+}
+
+impl Render for DraggedTool {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.accent)
+            .bg(colors.panel)
+            .text_color(colors.text)
+            .child(icon(&self.icon, 16., colors.text))
+            .child(self.title.clone())
+    }
+}
+
+struct Hint(String);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme::colors(cx);
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.panel)
+            .text_color(colors.text)
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+/// Un suggerimento che compare fermandosi con il mouse.
+pub fn hint(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| cx.new(|_| Hint(text.clone())).into()
+}
+
 pub struct Tool {
     /// `project`, oppure `plugin.pannello`.
     pub id: String,
     pub title: String,
+    pub icon: String,
     pub side: DockSide,
     /// Assente per il pannello del progetto, che ha una vista propria.
     pub panel: Option<(Entity<PanelView>, Subscription)>,
 }
 
 impl Workspace {
+    /// Mette i pannelli dove li aveva lasciati l'utente. I nuovi vanno in coda.
+    pub fn arrange_tools(&mut self) {
+        for (id, side) in &self.layout.places {
+            if let Some(tool) = self.tools.iter_mut().find(|tool| tool.id == *id) {
+                tool.side = *side;
+            }
+        }
+        let places = &self.layout.places;
+        self.tools.sort_by_key(|tool| {
+            places
+                .iter()
+                .position(|(id, _)| *id == tool.id)
+                .unwrap_or(places.len())
+        });
+    }
+
+    /// Sposta un pannello su un lato, prima di `before` oppure in coda.
+    pub fn move_tool(
+        &mut self,
+        id: &str,
+        side: DockSide,
+        before: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.tools.iter().position(|tool| tool.id == id) else {
+            return;
+        };
+        if before == Some(id) {
+            return;
+        }
+        let was_open = self.is_tool_open(id);
+        let mut tool = self.tools.remove(from);
+        let old_side = std::mem::replace(&mut tool.side, side);
+        let to = before
+            .and_then(|before| self.tools.iter().position(|tool| tool.id == before))
+            .unwrap_or(self.tools.len());
+        self.tools.insert(to, tool);
+        self.layout.places = self
+            .tools
+            .iter()
+            .map(|tool| (tool.id.clone(), tool.side))
+            .collect();
+        if was_open && old_side != side {
+            self.layout.dock_mut(old_side).open = None;
+            self.open_tool(id, window, cx);
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Le posizioni possibili, per chi non vuole trascinare.
+    fn ask_tool_place(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tool) = self.tools.iter().find(|tool| tool.id == id) else {
+            return;
+        };
+        let title = format!("Sposta il pannello {}", tool.title);
+        let items = [DockSide::Left, DockSide::Right, DockSide::Bottom]
+            .into_iter()
+            .filter(|side| *side != tool.side)
+            .map(|side| PaletteItem {
+                title: format!("Sposta {}", side_name(side)).into(),
+                source: "".into(),
+                action: Box::new(MoveTool {
+                    id: id.to_owned(),
+                    side,
+                }),
+            })
+            .collect();
+        self.close_overlays(window, cx);
+        self.show_palette(items, title, window, cx);
+    }
+
+    fn has_right_stripe(&self) -> bool {
+        self.tools.iter().any(|tool| tool.side == DockSide::Right)
+    }
+
     pub fn is_tool_open(&self, id: &str) -> bool {
         self.tools
             .iter()
@@ -114,7 +253,7 @@ impl Workspace {
         self.close_overlays(window, cx);
         self.layout.dock_mut(side).open = Some(id.to_owned());
         if let Some(panel) = panel {
-            panel.update(cx, |panel, cx| panel.focus_input(window, cx));
+            panel.update(cx, |panel, cx| panel.shown(window, cx));
         }
         self.save_session(cx);
         cx.notify();
@@ -140,8 +279,22 @@ impl Workspace {
         let viewport = window.viewport_size();
         let size = match side {
             DockSide::Left => event.position.x - STRIPE_WIDTH,
-            DockSide::Right => viewport.width - event.position.x,
-            DockSide::Bottom => viewport.height - STATUS_HEIGHT - event.position.y,
+            DockSide::Right => {
+                let stripe = if self.has_right_stripe() {
+                    STRIPE_WIDTH
+                } else {
+                    px(0.)
+                };
+                viewport.width - stripe - event.position.x
+            }
+            DockSide::Bottom => {
+                let status = if self.shows_status_bar(cx) {
+                    STATUS_HEIGHT
+                } else {
+                    px(0.)
+                };
+                viewport.height - status - event.position.y
+            }
         };
         let size = f32::from(size).clamp(MIN_SIZE, Self::max_size(side, window));
         self.layout.dock_mut(side).size = size;
@@ -173,41 +326,150 @@ impl Workspace {
         )
     }
 
-    /// Pulsanti dei pannelli, sul bordo sinistro.
-    pub fn tool_stripe(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tool_button(&self, tool: &Tool, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = theme::colors(cx);
-        let buttons = self.tools.iter().enumerate().map(|(index, tool)| {
-            let id = tool.id.clone();
-            let selector = format!("tool-{id}");
-            let open = self.is_tool_open(&id);
-            div()
-                .id(("tool", index))
-                .debug_selector(|| selector)
-                .py_2()
-                .rounded_md()
-                .flex()
-                .justify_center()
-                .text_size(px(11.5))
-                .cursor_pointer()
-                .text_color(if open { colors.text } else { colors.muted })
-                .when(open, |button| button.bg(colors.selection))
-                .hover(move |button| button.bg(colors.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(&id, window, cx)))
-                .child(tool.title.clone())
-        });
-        let buttons: Vec<_> = buttons.collect();
+        let id = tool.id.clone();
+        let (menu_id, before, side) = (id.clone(), id.clone(), tool.side);
+        let selector = format!("tool-{id}");
+        let open = self.is_tool_open(&id);
+        let keys = commands::all(cx)
+            .iter()
+            .find(|command| {
+                (command
+                    .action
+                    .as_any()
+                    .downcast_ref::<commands::ToggleTool>())
+                .is_some_and(|toggle| toggle.id == id)
+            })
+            .and_then(|command| commands::shortcut(command, cx));
+        let name = match keys {
+            Some(keys) => format!("{} ({keys})", tool.title),
+            None => tool.title.clone(),
+        };
+        let dragged = DraggedTool {
+            id: id.clone(),
+            title: tool.title.clone(),
+            icon: tool.icon.clone(),
+        };
+        div()
+            .id(gpui::ElementId::Name(selector.clone().into()))
+            .debug_selector(|| selector)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(30.))
+            .rounded_md()
+            .cursor_pointer()
+            .when(open, |button| button.bg(colors.selection))
+            .hover(move |button| button.bg(colors.hover))
+            .tooltip(hint(name))
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(&id, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.ask_tool_place(&menu_id, window, cx)),
+            )
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .drag_over::<DraggedTool>(move |button, _, _, _| button.bg(colors.accent))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTool, window, cx| {
+                cx.stop_propagation();
+                this.move_tool(&dragged.id, side, Some(&before), window, cx)
+            }))
+            .child(icon(
+                &tool.icon,
+                18.,
+                if open { colors.text } else { colors.muted },
+            ))
+    }
+
+    /// Una fila di pulsanti. Lasciandoci sopra un pannello lo si sposta su quel lato.
+    fn tool_group(&self, side: DockSide, cx: &mut Context<Self>) -> Div {
+        let mut buttons = Vec::new();
+        for tool in self.tools.iter().filter(|tool| tool.side == side) {
+            buttons.push(self.tool_button(tool, cx));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .py_1()
+            .on_drop(cx.listener(move |this, dragged: &DraggedTool, window, cx| {
+                this.move_tool(&dragged.id, side, None, window, cx)
+            }))
+            .children(buttons)
+    }
+
+    /// Bordo sinistro: in alto i pannelli di sinistra, in fondo quelli in basso.
+    pub fn left_stripe(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = theme::colors(cx);
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .gap_1()
-            .p_1()
             .w(STRIPE_WIDTH)
             .h_full()
             .bg(colors.panel)
             .border_r_1()
             .border_color(colors.border)
-            .children(buttons)
+            .child(self.tool_group(DockSide::Left, cx).flex_1())
+            .child(self.tool_group(DockSide::Bottom, cx))
+    }
+
+    pub fn right_stripe(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let colors = theme::colors(cx);
+        self.has_right_stripe().then(|| {
+            self.tool_group(DockSide::Right, cx)
+                .flex_none()
+                .w(STRIPE_WIDTH)
+                .h_full()
+                .bg(colors.panel)
+                .border_l_1()
+                .border_color(colors.border)
+        })
+    }
+
+    /// Mentre si trascina un pannello, mostra dove si può lasciare.
+    pub fn drop_zones(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let colors = theme::colors(cx);
+        let zone = |side: DockSide| {
+            let selector = match side {
+                DockSide::Left => "drop-left",
+                DockSide::Right => "drop-right",
+                DockSide::Bottom => "drop-bottom",
+            };
+            div()
+                .debug_selector(|| selector.into())
+                .absolute()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_2()
+                .border_color(colors.accent)
+                .bg(colors.selection)
+                .drag_over::<DraggedTool>(move |zone, _, _, _| zone.bg(colors.accent))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTool, window, cx| {
+                    this.move_tool(&dragged.id, side, None, window, cx)
+                }))
+                .child(side_name(side))
+        };
+        let (left, right, bottom) = (
+            zone(DockSide::Left),
+            zone(DockSide::Right),
+            zone(DockSide::Bottom),
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(left.left_2().top_2().w(relative(0.24)).h(relative(0.6)))
+                .child(right.right_2().top_2().w(relative(0.24)).h(relative(0.6)))
+                .child(bottom.left_2().right_2().bottom_2().h(relative(0.3))),
+        )
     }
 
     /// Il pannello aperto su un lato, con la maniglia per ridimensionarlo.
@@ -227,7 +489,13 @@ impl Workspace {
         let colors = theme::colors(cx);
         let size = px(dock.size.clamp(MIN_SIZE, Self::max_size(side, window)));
         let close_id = tool.id.clone();
+        let dragged = DraggedTool {
+            id: tool.id.clone(),
+            title: tool.title.clone(),
+            icon: tool.icon.clone(),
+        };
         let content: AnyElement = match (&tool.panel, &self.tree) {
+            _ if tool.id == RUN => self.console.clone().into_any_element(),
             (Some((panel, _)), _) => panel.clone().into_any_element(),
             (None, Some((tree, _))) => tree.clone().into_any_element(),
             (None, None) => no_folder(cx).into_any_element(),
@@ -265,6 +533,8 @@ impl Workspace {
                 })
                 .child(
                     div()
+                        .id("tool-header")
+                        .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -297,6 +567,14 @@ impl Workspace {
                     DockSide::Bottom => handle.left_0().right_0().top(px(-1.)).h(px(5.)),
                 }),
         )
+    }
+}
+
+fn side_name(side: DockSide) -> &'static str {
+    match side {
+        DockSide::Left => "a sinistra",
+        DockSide::Right => "a destra",
+        DockSide::Bottom => "in basso",
     }
 }
 

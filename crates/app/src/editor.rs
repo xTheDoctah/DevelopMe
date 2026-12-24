@@ -19,7 +19,8 @@ use crate::{
 pub struct Editor {
     pub document: Document,
     pub focus: FocusHandle,
-    pub font: String,
+    /// Falso nei campi di testo dentro pannelli e finestre.
+    pub gutter: bool,
     /// Testo provvisorio del metodo di input, sottolineato.
     pub marked: Option<Range<usize>>,
     /// Prima riga visibile, con la parte frazionaria. In righe e non in pixel, per
@@ -37,7 +38,7 @@ impl Editor {
         Self {
             document,
             focus: cx.focus_handle(),
-            font: cx.global::<Settings>().font.clone(),
+            gutter: true,
             marked: None,
             scroll_top: 0.,
             scroll_left: px(0.),
@@ -47,12 +48,33 @@ impl Editor {
         }
     }
 
+    /// Un campo di testo, senza numeri di riga.
+    pub fn field(text: &str, cx: &mut Context<Self>) -> Self {
+        Self {
+            gutter: false,
+            ..Self::new(Document::new(text), cx)
+        }
+    }
+
+    /// Un registro da sola lettura, senza numeri di riga.
+    pub fn log(cx: &mut Context<Self>) -> Self {
+        Self {
+            gutter: false,
+            ..Self::new(Document::log(), cx)
+        }
+    }
+
     pub fn set_document(&mut self, document: Document, window: &Window, cx: &mut Context<Self>) {
         self.document = document;
         self.scroll_top = 0.;
         self.scroll_left = px(0.);
         self.selecting = false;
         self.changed(window, cx);
+    }
+
+    /// Un metodo di input sta componendo un carattere.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
     }
 
     /// Da chiamare dopo ogni modifica del testo o del cursore fatta fuori dall'IME.
@@ -139,7 +161,7 @@ impl Editor {
 
     /// I limiti superiori si applicano al disegno, quando le misure sono note.
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let line_height = px(theme::LINE_HEIGHT);
+        let line_height = cx.global::<Settings>().preferences().editor_line_height();
         let mut delta = event.delta.pixel_delta(line_height);
         if event.modifiers.shift && delta.x == px(0.) {
             delta = point(delta.y, px(0.));
@@ -291,7 +313,7 @@ impl EntityInputHandler for Editor {
         let end = layout
             .position_of(range.end, &self.document)
             .unwrap_or(start);
-        let bottom = point(end.x.max(start.x), start.y + px(theme::LINE_HEIGHT));
+        let bottom = point(end.x.max(start.x), start.y + layout.line_height);
         Some(Bounds::from_corners(start, bottom))
     }
 
@@ -315,16 +337,19 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
+        let settings = cx.global::<Settings>();
+        let preferences = settings.preferences();
+        let tab_width = preferences.tab_width;
         div()
+            .font_family(settings.editor_font().to_owned())
+            .text_size(px(preferences.editor_font_size))
+            .line_height(preferences.editor_line_height())
             .size_full()
             .key_context("Editor")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .bg(colors.background)
             .text_color(colors.text)
-            .font_family(self.font.clone())
-            .text_size(px(theme::FONT_SIZE))
-            .line_height(px(theme::LINE_HEIGHT))
             .on_action(cx.listener(|this, action: &Move, window, cx| {
                 this.edit(window, cx, |document| {
                     document.move_cursor(action.movement, action.extend)
@@ -363,14 +388,12 @@ impl Render for Editor {
                     this.edit(window, cx, Document::newline)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &Indent, window, cx| this.edit(window, cx, Document::indent)),
-            )
-            .on_action(
-                cx.listener(|this, _: &Outdent, window, cx| {
-                    this.edit(window, cx, Document::outdent)
-                }),
-            )
+            .on_action(cx.listener(move |this, _: &Indent, window, cx| {
+                this.edit(window, cx, |document| document.indent(tab_width))
+            }))
+            .on_action(cx.listener(move |this, _: &Outdent, window, cx| {
+                this.edit(window, cx, |document| document.outdent(tab_width))
+            }))
             .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
                 this.document.select_all();
                 window.notify_text_selection_changed(&this.focus);

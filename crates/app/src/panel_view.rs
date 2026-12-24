@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use developme_core::{Document, EditKind};
+use developme_core::EditKind;
 use developme_plugin_api::{PanelContent, PanelEvent};
 use gpui::{
     Context, Entity, EventEmitter, KeyDownEvent, MouseButton, Window, div, prelude::*, px,
@@ -31,7 +31,7 @@ impl PanelView {
         Self {
             content: PanelContent::default(),
             toggled: HashMap::new(),
-            input: cx.new(|cx| Editor::new(Document::default(), cx)),
+            input: cx.new(|cx| Editor::field("", cx)),
         }
     }
 
@@ -55,7 +55,13 @@ impl PanelView {
         });
     }
 
-    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Avvisa il plugin che il pannello si vede.
+    pub fn announce(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PanelViewEvent::Plugin(PanelEvent::Shown));
+    }
+
+    pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.announce(cx);
         if self.content.input.is_some() {
             let focus = self.input.read(cx).focus.clone();
             window.focus(&focus, cx);
