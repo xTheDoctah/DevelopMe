@@ -251,6 +251,7 @@ impl Plugin for Git {
 
     fn on_response(&mut self, callback: &str, response: Response, _: &DocumentSnapshot) -> Actions {
         match response {
+            Response::Lines(_) => Ok(Vec::new()),
             Response::Process(output) => self.process_finished(callback, output),
             Response::Text(text) => self.answered(callback, &text),
         }
@@ -913,6 +914,7 @@ fn commit_panel(status: &Status, root: &Path) -> Action {
         },
         rows,
         empty: "Nessuna modifica".into(),
+        ..PanelContent::default()
     };
     Action::SetPanel {
         panel: "commit".into(),

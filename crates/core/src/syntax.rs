@@ -394,6 +394,10 @@ impl Language {
             .find(|language| language.extensions.contains(&extension))
     }
 
+    pub fn keywords(&self) -> impl Iterator<Item = &'static str> {
+        self.keywords.split_whitespace()
+    }
+
     /// Le parti colorate di una riga, in ordine, e lo stato con cui inizia la prossima.
     pub fn highlight(&self, line: &str, state: State) -> (Vec<Token>, State) {
         if line.len() > LONGEST_LINE {

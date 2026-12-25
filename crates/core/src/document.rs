@@ -204,6 +204,13 @@ impl Document {
         });
     }
 
+    /// Le parole chiave del linguaggio. `None` se non è codice in un linguaggio conosciuto.
+    pub fn keywords(&self) -> Option<Vec<&'static str>> {
+        let title = self.title.as_deref().map(Path::new);
+        let language = self.path.as_deref().or(title).and_then(Language::of)?;
+        Some(language.keywords().collect())
+    }
+
     /// Le parti da colorare delle righe richieste, secondo il tipo di file.
     pub fn highlight(&self, lines: Range<usize>) -> Vec<Vec<Token>> {
         let title = self.title.as_deref().map(Path::new);

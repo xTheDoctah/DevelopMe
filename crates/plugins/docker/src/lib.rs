@@ -112,6 +112,7 @@ impl Plugin for Docker {
         match response {
             Response::Text(choice) => self.chosen(callback, &choice),
             Response::Process(output) => self.finished(callback, output),
+            Response::Lines(_) => Ok(Vec::new()),
         }
     }
 }
@@ -419,8 +420,8 @@ impl Docker {
                     Some(error) => format!("Docker non è disponibile: {error}"),
                     None => "Nessun container e nessuna immagine".into(),
                 },
-                input: None,
                 buttons,
+                ..PanelContent::default()
             },
         }
     }

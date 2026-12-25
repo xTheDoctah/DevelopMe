@@ -1268,8 +1268,10 @@ dependencies = [
  "async-channel",
  "developme-core",
  "developme-plugin-api",
+ "developme-plugin-claude",
  "developme-plugin-docker",
  "developme-plugin-git",
+ "developme-plugin-local-model",
  "developme-plugin-text-tools",
  "dirs 7.0.0",
  "gpui",
@@ -1302,6 +1304,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "developme-plugin-claude"
+version = "0.1.0"
+dependencies = [
+ "developme-plugin-api",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "developme-plugin-docker"
 version = "0.1.0"
 dependencies = [
@@ -1313,6 +1324,16 @@ name = "developme-plugin-git"
 version = "0.1.0"
 dependencies = [
  "developme-plugin-api",
+]
+
+[[package]]
+name = "developme-plugin-local-model"
+version = "0.1.0"
+dependencies = [
+ "developme-plugin-api",
+ "ignore",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

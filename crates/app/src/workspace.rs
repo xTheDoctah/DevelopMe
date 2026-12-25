@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use developme_core::{Document, TextEdit};
+use developme_core::{Document, TextEdit, write_file};
 use developme_plugin_api::{
     Action as PluginAction, Choice, DockSide, DocumentSnapshot, Event, FileMark, PanelEvent,
     PluginHost, Process, ProcessOutput, Response,
@@ -21,6 +21,7 @@ use gpui::{
 use crate::{
     commands::{self, *},
     compare::CompareView,
+    completion,
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
     context_menu::ContextMenu,
     detect,
@@ -35,7 +36,7 @@ use crate::{
     new_project::NewProject as NewProjectView,
     palette::{Palette, PaletteEvent, PaletteItem},
     panel_view::{PanelView, PanelViewEvent},
-    process,
+    process::{self, Conversation, LineEvent},
     project::{self, ProjectFile},
     run::{self, RunConfiguration},
     run_settings::{RunSettings, RunSettingsEvent},
@@ -97,6 +98,8 @@ pub struct Workspace {
     pub sdks: Sdks,
     pub installing: Option<Installing>,
     pub plugins: PluginHost,
+    /// I programmi con cui dialogano i plugin, per plugin e `callback`.
+    conversations: BTreeMap<(String, String), (Conversation, Task<()>)>,
     pub history: LocalHistory,
     /// Testi fissi nella barra di stato, per plugin.
     pub plugin_status: BTreeMap<String, String>,
@@ -104,6 +107,10 @@ pub struct Workspace {
     message: Option<Message>,
     /// Riparte a ogni modifica.
     autosave_timer: Option<Task<()>>,
+    /// Riparte a ogni carattere scritto.
+    typing_timer: Option<Task<()>>,
+    /// L'editor e la sua versione per cui si è chiesto un testo da proporre.
+    suggesting: Option<(gpui::EntityId, u64)>,
     /// Una finestra di dialogo è aperta: non aprirne altre.
     pub prompting: bool,
     title: String,
@@ -140,6 +147,12 @@ impl Workspace {
                 this.autosave(window, cx);
             }
         });
+
+        cx.on_app_quit(|this, _| {
+            this.conversations.clear();
+            async {}
+        })
+        .detach();
 
         let history = LocalHistory::new(cx.global::<Settings>().history_directory());
         cx.background_executor()
@@ -228,11 +241,14 @@ impl Workspace {
             sdks: Sdks::system(),
             installing: None,
             plugins,
+            conversations: BTreeMap::new(),
             history,
             plugin_status: BTreeMap::new(),
             file_marks: BTreeMap::new(),
             message: None,
             autosave_timer: None,
+            typing_timer: None,
+            suggesting: None,
             prompting: false,
             title: String::new(),
             keeps_session: false,
@@ -326,6 +342,9 @@ impl Workspace {
     fn add_tab(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| Editor::new(document, cx));
         let changed = cx.observe_in(&editor, window, |this, editor, window, cx| {
+            if editor.update(cx, |editor, _| std::mem::take(&mut editor.typed)) {
+                this.schedule_suggestion(window, cx);
+            }
             this.update_title(window, cx);
             if is_modified(&editor, cx) {
                 this.schedule_autosave(window, cx);
@@ -350,6 +369,7 @@ impl Workspace {
     pub fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_title(window, cx);
         let path = self.editor().read(cx).document.path().map(Path::to_owned);
+        completion::remember_words(&self.editor().clone(), cx);
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.set_active(path.as_deref(), cx));
         }
@@ -1197,6 +1217,29 @@ impl Workspace {
 
     // --- Plugin ---
 
+    /// Chiede un testo da proporre quando l'utente smette per un attimo di scrivere.
+    fn schedule_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.plugins.wants_typing() {
+            return;
+        }
+        self.typing_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            (cx.background_executor().timer(Duration::from_millis(300))).await;
+            this.update_in(cx, |this, window, cx| {
+                let editor = this.editor().clone();
+                let state = editor.read(cx);
+                if state.is_composing() || state.suggestion.is_some() {
+                    return;
+                }
+                this.suggesting = Some((editor.entity_id(), state.revision));
+                let snapshot = this.snapshot(&editor, cx);
+                for (plugin, response) in this.plugins.typing(&snapshot) {
+                    this.apply(&plugin, response, &editor, window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn snapshot(&self, editor: &Entity<Editor>, cx: &App) -> DocumentSnapshot {
         let document = &editor.read(cx).document;
         DocumentSnapshot {
@@ -1350,6 +1393,60 @@ impl Workspace {
                 PluginAction::RunProcess(process) => {
                     self.run_process(plugin.to_owned(), process, window, cx)
                 }
+                PluginAction::StartProcess(process) => {
+                    self.start_conversation(plugin, process, window, cx)
+                }
+                PluginAction::WriteProcess { callback, text } => {
+                    let key = (plugin.to_owned(), callback);
+                    if let Some((conversation, _)) = self.conversations.get(&key) {
+                        // Se non legge più sta finendo, e il plugin lo saprà da lì.
+                        conversation.write(text);
+                    }
+                }
+                PluginAction::StopProcess(callback) => {
+                    self.conversations.remove(&(plugin.to_owned(), callback));
+                }
+                PluginAction::WriteFile {
+                    path,
+                    text,
+                    label,
+                    callback,
+                } => {
+                    self.record_files(std::slice::from_ref(&path), &label, cx);
+                    let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+                    let result = folder.and_then(|()| write_file(&path, &text));
+                    self.reload_files(window, cx);
+                    self.refresh_tree(cx);
+                    let output = ProcessOutput {
+                        success: result.is_ok(),
+                        stderr: result.err().map(|e| e.to_string()).unwrap_or_default(),
+                        ..ProcessOutput::default()
+                    };
+                    self.respond_later(plugin, callback, Response::Process(output), window, cx);
+                }
+                PluginAction::Suggest(text) => {
+                    let current = (editor.entity_id(), editor.read(cx).revision);
+                    if self.suggesting == Some(current) {
+                        editor.update(cx, |editor, cx| editor.suggest(text, cx));
+                    }
+                }
+                PluginAction::Remember { key, value } => {
+                    let result = cx.global_mut::<Settings>().change(|preferences| {
+                        let memory = preferences.plugin_settings.entry(plugin.into());
+                        let memory = memory.or_default();
+                        match value {
+                            Some(value) => memory.insert(key, value),
+                            None => memory.remove(&key),
+                        };
+                    });
+                    if let Err(error) = result {
+                        self.show(error, true, cx);
+                    }
+                }
+                PluginAction::RefreshProject => {
+                    // Dopo: ora il plugin sta ancora rispondendo.
+                    cx.defer_in(window, |this, window, cx| this.refresh_all(window, cx))
+                }
                 PluginAction::RunInConsole { title, process } => {
                     let description = [std::slice::from_ref(&process.program), &process.arguments]
                         .concat()
@@ -1401,7 +1498,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.autosave(window, cx);
+        // Chi riceve un messaggio lavora sui file: deve trovarli come si vedono nell'editor.
+        let is_message =
+            matches!(&event, PanelEvent::ButtonPressed { input, .. } if !input.is_empty());
+        let chats = (self.panel(plugin, panel)).is_some_and(|panel| panel.read(cx).is_chat());
+        if is_message && chats {
+            self.save_quietly(window, cx);
+        } else {
+            self.autosave(window, cx);
+        }
         let editor = self.editor().clone();
         let snapshot = self.snapshot(&editor, cx);
         let response = self.plugins.panel_event(plugin, panel, event, &snapshot);
@@ -1459,6 +1564,82 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    fn start_conversation(
+        &mut self,
+        plugin: &str,
+        process: Process,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (plugin.to_owned(), process.callback.clone());
+        // Prima si ferma quello che sostituisce.
+        self.conversations.remove(&key);
+        let (conversation, events) = match process::converse(&process) {
+            Ok(started) => started,
+            Err(error) => {
+                let output = ProcessOutput {
+                    stderr: format!("{}: {error}", process.program),
+                    ..ProcessOutput::default()
+                };
+                let response = Response::Process(output);
+                self.respond_later(plugin, process.callback, response, window, cx);
+                return;
+            }
+        };
+        let (plugin, callback) = key.clone();
+        let reader = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                // Tutto ciò che è già arrivato, in un solo aggiornamento.
+                let mut lines = Vec::new();
+                let mut finished = None;
+                for event in
+                    std::iter::once(event).chain(std::iter::from_fn(|| events.try_recv().ok()))
+                {
+                    match event {
+                        LineEvent::Line(line) => lines.push(line),
+                        LineEvent::Finished(output) => finished = Some(output),
+                    }
+                }
+                if !lines.is_empty() {
+                    let updated = this.update_in(cx, |this, window, cx| {
+                        this.respond(&plugin, &callback, Response::Lines(lines), window, cx)
+                    });
+                    if updated.is_err() {
+                        return;
+                    }
+                }
+                // Le righe che arrivano intanto si disegnano insieme. Se la risposta ha
+                // fermato il programma, da qui non si prosegue.
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                if let Some(output) = finished {
+                    this.update_in(cx, |this, window, cx| {
+                        this.respond(&plugin, &callback, Response::Process(output), window, cx)
+                    })
+                    .ok();
+                    return;
+                }
+            }
+        });
+        self.conversations.insert(key, (conversation, reader));
+    }
+
+    /// Risponde alla fine dell'aggiornamento in corso.
+    fn respond_later(
+        &mut self,
+        plugin: &str,
+        callback: String,
+        response: Response,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plugin = plugin.to_owned();
+        cx.defer_in(window, move |this, window, cx| {
+            this.respond(&plugin, &callback, response, window, cx)
+        });
     }
 
     pub fn respond(

@@ -5,12 +5,13 @@ use std::ops::Range;
 use developme_core::{Document, EditKind, Movement, Selection};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
-    FontFeatures, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
-    UTF16Selection, Window, div, point, prelude::*, px,
+    FontFeatures, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    ScrollEvent, UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
     commands::*,
+    completion::Completion,
     editor_element::{EditorElement, EditorLayout},
     settings::Settings,
     theme,
@@ -31,6 +32,13 @@ pub struct Editor {
     pub reveal_cursor: bool,
     pub layout: Option<EditorLayout>,
     selecting: bool,
+    /// Aumenta a ogni cambiamento del testo o del cursore.
+    pub revision: u64,
+    /// L'utente ha scritto da quando qualcuno ha controllato.
+    pub typed: bool,
+    /// Il testo proposto dopo il cursore, da accettare con Tab.
+    pub suggestion: Option<String>,
+    pub completion: Option<Completion>,
 }
 
 impl Editor {
@@ -45,6 +53,10 @@ impl Editor {
             reveal_cursor: true,
             layout: None,
             selecting: false,
+            revision: 0,
+            typed: false,
+            suggestion: None,
+            completion: None,
         }
     }
 
@@ -80,6 +92,9 @@ impl Editor {
     /// Da chiamare dopo ogni modifica del testo o del cursore fatta fuori dall'IME.
     pub fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.suggestion = None;
+        self.completion = None;
+        self.revision += 1;
         self.reveal_cursor = true;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
@@ -88,6 +103,99 @@ impl Editor {
     fn edit(&mut self, window: &Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut Document)) {
         edit(&mut self.document);
         self.changed(window, cx);
+    }
+
+    /// Il codice, non un registro o un campo di testo.
+    fn is_code(&self) -> bool {
+        self.gutter && !self.document.is_read_only()
+    }
+
+    pub fn suggest(&mut self, text: String, cx: &mut Context<Self>) {
+        let selection = self.document.selection();
+        let row = self.document.line_of(selection.head);
+        let column = selection.head - self.document.line_start(row);
+        // Altrove coprirebbe il testo che segue.
+        let at_end = self.document.line_text(row)[column..].trim().is_empty();
+        if self.is_code() && selection.is_empty() && at_end && !text.is_empty() {
+            self.suggestion = Some(text);
+            cx.notify();
+        }
+    }
+
+    fn complete(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let enabled = asked || cx.global::<Settings>().preferences().completion;
+        if self.is_code() && enabled && !self.is_composing() {
+            self.completion = Completion::new(&self.document, asked, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn accept_completion(&mut self, item: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(completion) = self.completion.take() else {
+            return;
+        };
+        let Some(word) = completion.items.get(item) else {
+            return;
+        };
+        let range = completion.start..self.document.selection().head;
+        self.edit(window, cx, |document| {
+            document.replace(range, word, EditKind::Other)
+        });
+        self.typed = true;
+    }
+
+    fn tab(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.suggestion.take() {
+            self.edit(window, cx, |document| {
+                document.insert(&text, EditKind::Other)
+            });
+            self.typed = true;
+        } else if let Some(completion) = &self.completion {
+            self.accept_completion(completion.selected, window, cx);
+        } else {
+            let tab_width = cx.global::<Settings>().preferences().tab_width;
+            self.edit(window, cx, |document| document.indent(tab_width));
+        }
+    }
+
+    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(completion) = &self.completion {
+            self.accept_completion(completion.selected, window, cx);
+            return;
+        }
+        self.edit(window, cx, Document::newline);
+        self.typed = true;
+    }
+
+    fn move_cursor(&mut self, action: &Move, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(completion), Movement::Lines(rows), false) =
+            (&mut self.completion, action.movement, action.extend)
+        {
+            completion.select(rows);
+            cx.notify();
+            return;
+        }
+        self.edit(window, cx, |document| {
+            document.move_cursor(action.movement, action.extend)
+        });
+    }
+
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        let completing = self.completion.is_some();
+        self.edit(window, cx, |document| document.delete(Movement::Left));
+        if completing {
+            self.complete(false, cx);
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let open = self.completion.is_some() || self.suggestion.is_some();
+        if open && event.keystroke.key == "escape" {
+            self.completion = None;
+            self.suggestion = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn move_page(&mut self, action: &MovePage, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,6 +389,12 @@ impl EntityInputHandler for Editor {
     ) {
         let range = self.input_range(range);
         let composing = self.marked.is_some();
+        // Scrivendo proprio ciò che era proposto, il resto rimane.
+        let at_cursor = range.is_empty() && range.start == self.document.selection().head;
+        let remaining = (self.suggestion.take())
+            .filter(|_| at_cursor && !composing)
+            .and_then(|suggestion| Some(suggestion.strip_prefix(text)?.to_owned()))
+            .filter(|remaining| !remaining.is_empty());
         let kind = if composing {
             EditKind::Composing
         } else {
@@ -291,6 +405,9 @@ impl EntityInputHandler for Editor {
             self.document.seal_undo_group();
         }
         self.changed(window, cx);
+        self.typed = remaining.is_none();
+        self.suggestion = remaining;
+        self.complete(false, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -355,8 +472,16 @@ impl Focusable for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
+        let focused = self.focus.is_focused(window);
+        let completion = self.completion.as_ref().filter(|_| focused);
+        let menu = completion.and_then(|completion| {
+            let layout = self.layout.as_ref()?;
+            let start = layout.position_of(completion.start, &self.document)?;
+            let below = point(start.x, start.y + layout.line_height + px(2.));
+            Some(completion.menu(below, colors, cx))
+        });
         let settings = cx.global::<Settings>();
         let preferences = settings.preferences();
         let tab_width = preferences.tab_width;
@@ -371,15 +496,11 @@ impl Render for Editor {
             .cursor(CursorStyle::IBeam)
             .bg(colors.background)
             .text_color(colors.text)
-            .on_action(cx.listener(|this, action: &Move, window, cx| {
-                this.edit(window, cx, |document| {
-                    document.move_cursor(action.movement, action.extend)
-                })
-            }))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::move_cursor))
+            .on_action(cx.listener(|this, _: &Complete, _, cx| this.complete(true, cx)))
             .on_action(cx.listener(Self::move_page))
-            .on_action(cx.listener(|this, _: &Backspace, window, cx| {
-                this.edit(window, cx, |document| document.delete(Movement::Left))
-            }))
+            .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
                 this.edit(window, cx, |document| document.delete(Movement::Right))
             }))
@@ -404,14 +525,8 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &DeleteLine, window, cx| {
                 this.edit(window, cx, Document::delete_lines)
             }))
-            .on_action(
-                cx.listener(|this, _: &Newline, window, cx| {
-                    this.edit(window, cx, Document::newline)
-                }),
-            )
-            .on_action(cx.listener(move |this, _: &Indent, window, cx| {
-                this.edit(window, cx, |document| document.indent(tab_width))
-            }))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(move |this, _: &Outdent, window, cx| {
                 this.edit(window, cx, |document| document.outdent(tab_width))
             }))
@@ -440,5 +555,6 @@ impl Render for Editor {
                 cx.entity(),
                 cx.listener(Self::mouse_move),
             ))
+            .children(menu)
     }
 }

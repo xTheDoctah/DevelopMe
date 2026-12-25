@@ -116,6 +116,26 @@ impl PluginHost {
             .map_err(|error| format!("{}: {error}", manifest.name))
     }
 
+    pub fn wants_typing(&self) -> bool {
+        self.plugins.iter().any(|(_, plugin)| plugin.wants_typing())
+    }
+
+    /// Le risposte di ogni plugin interessato, con il suo identificatore.
+    pub fn typing(
+        &mut self,
+        document: &DocumentSnapshot,
+    ) -> Vec<(String, Result<Vec<Action>, String>)> {
+        let interested = self.plugins.iter_mut();
+        let interested = interested.filter(|(_, plugin)| plugin.wants_typing());
+        interested
+            .map(|(manifest, plugin)| {
+                let response = plugin.on_typing(document);
+                let response = response.map_err(|error| format!("{}: {error}", manifest.name));
+                (manifest.id.clone(), response)
+            })
+            .collect()
+    }
+
     fn find(&mut self, plugin: &str) -> Result<&mut (Manifest, Box<dyn Plugin>), String> {
         self.plugins
             .iter_mut()

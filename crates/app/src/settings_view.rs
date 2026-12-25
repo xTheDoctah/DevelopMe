@@ -42,7 +42,7 @@ enum Kind {
     Count(fn(&mut Preferences) -> &mut usize),
 }
 
-const OPTIONS: [PreferenceOption; 11] = [
+const OPTIONS: [PreferenceOption; 12] = [
     PreferenceOption {
         section: Section::General,
         id: "ui-font-size",
@@ -122,6 +122,13 @@ const OPTIONS: [PreferenceOption; 11] = [
         title: "Larghezza del rientro",
         detail: "Spazi inseriti con Tab e larghezza dei caratteri di tabulazione",
         kind: Kind::Count(|preferences| &mut preferences.tab_width),
+    },
+    PreferenceOption {
+        section: Section::Editor,
+        id: "completion",
+        title: "Suggerimenti mentre scrivi",
+        detail: "Parole chiave e nomi dei file aperti. Ctrl+Spazio li mostra comunque",
+        kind: Kind::Toggle(|preferences| &mut preferences.completion),
     },
     PreferenceOption {
         section: Section::Editor,

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/plugin-api", "crates/plugins/docker", "crates/plugins/git", "crates/plugins/text-tools", "crates/app"]
+members = ["crates/core", "crates/plugin-api", "crates/plugins/claude", "crates/plugins/docker", "crates/plugins/git", "crates/plugins/local-model", "crates/plugins/text-tools", "crates/app"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -11,8 +11,10 @@ publish = false
 [workspace.dependencies]
 developme-core = { path = "crates/core" }
 developme-plugin-api = { path = "crates/plugin-api" }
+developme-plugin-claude = { path = "crates/plugins/claude" }
 developme-plugin-docker = { path = "crates/plugins/docker" }
 developme-plugin-git = { path = "crates/plugins/git" }
+developme-plugin-local-model = { path = "crates/plugins/local-model" }
 developme-plugin-text-tools = { path = "crates/plugins/text-tools" }
 async-channel = "2"
 dirs = "7"

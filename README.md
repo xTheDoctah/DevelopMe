@@ -60,7 +60,9 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Cerca file e azioni | shift shift | shift shift |
 | Trova azione | ctrl+shift+A | cmd+shift+A |
 | Mostra o nascondi progetto | alt+1 | cmd+1 |
+| Suggerimenti | ctrl+Spazio | ctrl+Spazio |
 | Terminale | alt+F12 | alt+F12 |
+| Assistente Claude, modello locale | alt+6, alt+7 | cmd+6, cmd+7 |
 | Annulla, ripeti | ctrl+Z, ctrl+shift+Z | cmd+Z, cmd+shift+Z |
 | Duplica riga | ctrl+D | cmd+D |
 | Elimina riga | ctrl+Y | cmd+backspace |
@@ -194,6 +196,35 @@ Il pannello Docker (alt+8, cmd+8 su macOS) elenca container e immagini; un clic 
 farne. Se il progetto ha un file Compose compaiono i pulsanti per avviarlo e fermarlo. Usa il
 comando `docker` installato e, finché non apri il pannello, non esegue nulla.
 
+## Assistente
+
+Due pannelli di conversazione, a destra. Entrambi vedono il file aperto e la selezione, leggono il
+progetto e chiedono il permesso prima di modificare un file o eseguire un comando.
+
+- **Claude** (alt+6) usa il programma `claude` di [Claude Code](https://claude.com/claude-code),
+  già installato e con l'accesso fatto. Se il progetto contiene impostazioni proprie di Claude Code,
+  che possono eseguire programmi, chiede prima se ti fidi.
+- **Modello locale** (alt+7) usa un modello di [Ollama](https://ollama.com) o del server di LM Studio.
+  I suoi strumenti per i file non escono dalla cartella del progetto; un comando che permetti può
+  invece fare qualsiasi cosa. Prima di ogni modifica il file va nella cronologia locale, se è attiva.
+  Servono modelli che sappiano usare gli strumenti: gli altri rispondono soltanto.
+
+L'indirizzo di Ollama viene da `OLLAMA_HOST`. Se avviando Fucina dal menu la variabile non c'è, si
+scrive in `settings.json`:
+
+    "plugin_settings": { "local-model": { "ollama": "127.0.0.1:11435" } }
+
+## Completamento
+
+- **Classico**: mentre scrivi compare un elenco con le parole chiave del linguaggio e i nomi presenti
+  nei file aperti della stessa estensione. Frecce per scegliere, Invio o Tab per accettare, Esc per
+  chiudere. Non conosce i tipi: non sa quali metodi ha un oggetto. Si disattiva in Impostazioni,
+  Editor.
+- **Con un modello**: quando ti fermi, in grigio compare il seguito proposto da un modello di Ollama,
+  da accettare con Tab. È spento finché non scegli un modello con l'azione "Modello locale: scegli chi
+  completa il codice…", perché occupa la scheda grafica mentre scrivi. Ne servono di adatti, come
+  `qwen2.5-coder` o `codegemma`.
+
 ## Colori del codice
 
 Si colorano Rust, JavaScript, TypeScript, Python, Java, Kotlin, Scala, C, C++, C#, Go, Swift, Dart,
@@ -224,8 +255,10 @@ configurazione del sistema (`~/.config` su Linux).
 |---|---|
 | `crates/core` | Testo, cursore, annulla, file. Nessuna dipendenza dalla UI |
 | `crates/plugin-api` | Contratto dei plugin e `PluginHost` |
+| `crates/plugins/claude` | Conversazione con Claude Code |
 | `crates/plugins/docker` | Container, immagini e Compose |
 | `crates/plugins/git` | Integrazione con git |
+| `crates/plugins/local-model` | Agente con Ollama e LM Studio, completamento con Ollama |
 | `crates/plugins/text-tools` | Plugin di esempio |
 | `crates/app` | Finestra, progetto, schede, menu, impostazioni |
 
@@ -242,6 +275,11 @@ azioni; l'editor le controlla e le applica come un solo passo di annullamento.
   di testo e pulsanti. `on_panel` riceve i clic.
 - `on_response` riceve l'esito di ciò che il plugin ha chiesto: eseguire un programma in
   background, un testo o una scelta dell'utente.
+- `PanelContent::chat` mostra una conversazione. `Action::StartProcess` avvia un programma con cui
+  dialogare una riga alla volta.
+- `on_typing`, se `wants_typing`, propone un testo con `Action::Suggest` quando l'utente smette di
+  scrivere.
+- `Action::Remember` conserva un valore, che `restore` ridà all'avvio.
 
 Parti da `crates/plugins/text-tools` e registra il plugin in `plugins()`, dentro
 `crates/app/src/main.rs`.

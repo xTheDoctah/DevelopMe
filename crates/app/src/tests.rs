@@ -1,8 +1,9 @@
-use std::{fs, path::Path, time::Duration};
+use std::{cell::RefCell, fs, path::Path, rc::Rc, time::Duration};
 
 use developme_core::EditKind;
 use developme_plugin_api::{
-    API_VERSION, Action, DockSide, DocumentSnapshot, Event, Manifest, MarkKind, Plugin,
+    API_VERSION, Action, Chat, ChatEntry, ChatKind, DockSide, DocumentSnapshot, Event, Manifest,
+    MarkKind, Panel, PanelButton, PanelContent, PanelEvent, Plugin, Process, Response,
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb};
 use tempfile::TempDir;
@@ -1229,6 +1230,221 @@ fn programs_run_with_the_version_of_the_project(cx: &mut TestAppContext) {
             output.contains("versione") && output.contains("v18.1.0/bin/node")
         })
     });
+}
+
+fn suggestions(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let completion = &workspace.editor().read(cx).completion;
+        (completion.as_ref()).map_or_else(Vec::new, |completion| completion.items.clone())
+    })
+}
+
+#[gpui::test]
+fn known_words_are_completed(cx: &mut TestAppContext) {
+    let (config, directory) = (temporary(), temporary());
+    let path = directory.path().join("a.rs");
+    fs::write(&path, "\nfn calcola_totale() {}\n// calmo\n").unwrap();
+    let (workspace, cx) = open(Some(&path), all_plugins(), &config, cx);
+    cx.simulate_input("c");
+    assert!(suggestions(&workspace, cx).is_empty(), "una lettera è poco");
+    cx.simulate_input("al");
+    assert_eq!(suggestions(&workspace, cx), ["calcola_totale", "calmo"]);
+    assert!(cx.debug_bounds("completion").is_some());
+    cx.simulate_keystrokes("down up enter");
+    assert!(text(&workspace, cx).starts_with("calcola_totale\nfn"));
+
+    // Un nome già completo non intercetta Invio, Esc chiude l'elenco.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("calmo");
+    assert!(suggestions(&workspace, cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("cal");
+    cx.simulate_keystrokes("escape enter");
+    assert!(text(&workspace, cx).starts_with("calcola_totale\ncalmo\ncal\n\nfn"));
+
+    // Nei commenti compare solo se richiesto.
+    cx.simulate_input("// cal");
+    assert!(suggestions(&workspace, cx).is_empty());
+    press("edit.complete", cx);
+    assert_eq!(suggestions(&workspace, cx).len(), 2);
+}
+
+/// Una conversazione con `cat`, e un testo proposto a ogni pausa.
+#[derive(Default)]
+struct Echo {
+    /// Condivise con il test, che le controlla.
+    entries: Rc<RefCell<Vec<ChatEntry>>>,
+}
+
+impl Echo {
+    fn panel(&self) -> Action {
+        let button = |value: &str| PanelButton {
+            value: value.into(),
+            title: value.into(),
+        };
+        Action::SetPanel {
+            panel: "eco".into(),
+            content: PanelContent {
+                input: Some(String::new()),
+                buttons: ["send", "stop", "write"].map(button).to_vec(),
+                chat: Some(Chat {
+                    entries: self.entries.borrow().clone(),
+                    busy: None,
+                }),
+                ..PanelContent::default()
+            },
+        }
+    }
+}
+
+impl Plugin for Echo {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            api_version: API_VERSION,
+            id: "echo".into(),
+            name: "Eco".into(),
+            version: "1.0.0".into(),
+            commands: Vec::new(),
+            panels: vec![Panel {
+                id: "eco".into(),
+                title: "Eco".into(),
+                icon: String::new(),
+                side: DockSide::Right,
+                default_keys: None,
+            }],
+        }
+    }
+
+    fn run_command(&mut self, _: &str, _: &DocumentSnapshot) -> Result<Vec<Action>, String> {
+        unreachable!()
+    }
+
+    fn wants_typing(&self) -> bool {
+        true
+    }
+
+    fn on_typing(&mut self, _: &DocumentSnapshot) -> Result<Vec<Action>, String> {
+        Ok(vec![Action::Suggest("bcd\nx".into())])
+    }
+
+    fn on_panel(
+        &mut self,
+        _: &str,
+        event: PanelEvent,
+        document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let PanelEvent::ButtonPressed { button, input, .. } = event else {
+            let process = Process {
+                program: "cat".into(),
+                directory: std::env::temp_dir(),
+                callback: "cat".into(),
+                ..Process::default()
+            };
+            return Ok(vec![Action::StartProcess(process), self.panel()]);
+        };
+        Ok(match button.as_str() {
+            "send" => vec![
+                Action::WriteProcess {
+                    callback: "cat".into(),
+                    text: format!("{input}\n"),
+                },
+                Action::ClearPanelInput("eco".into()),
+            ],
+            "stop" => vec![Action::StopProcess("cat".into())],
+            _ => vec![Action::WriteFile {
+                path: document.path.clone().unwrap(),
+                text: "nuovo".into(),
+                label: "Prima dell'eco".into(),
+                callback: "write".into(),
+            }],
+        })
+    }
+
+    fn on_response(
+        &mut self,
+        callback: &str,
+        response: Response,
+        _: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let text = match response {
+            Response::Lines(lines) => lines.join("\n"),
+            Response::Process(output) => format!("{callback} {}", output.success),
+            Response::Text(text) => text,
+        };
+        let entry = ChatEntry::new(ChatKind::Assistant, "", text);
+        self.entries.borrow_mut().push(entry);
+        Ok(vec![self.panel()])
+    }
+}
+
+#[gpui::test]
+fn proposed_text_is_accepted_with_tab(cx: &mut TestAppContext) {
+    let config = temporary();
+    let mut host = PluginHost::default();
+    host.register(Box::new(Echo::default())).unwrap();
+    let (workspace, cx) = open(None, host, &config, cx);
+    let suggestion = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.editor().read(cx).suggestion.clone()
+        })
+    };
+    let pause = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+    };
+    cx.simulate_input("a");
+    assert_eq!(suggestion(cx), None);
+    pause(cx);
+    assert_eq!(suggestion(cx).as_deref(), Some("bcd\nx"));
+    // Chi scrive proprio quello tiene il resto, chi scrive altro lo toglie.
+    cx.simulate_input("b");
+    assert_eq!(suggestion(cx).as_deref(), Some("cd\nx"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&workspace, cx), "abcd\nx");
+    pause(cx);
+    cx.simulate_input("?");
+    assert_eq!(suggestion(cx), None);
+    pause(cx);
+    cx.simulate_keystrokes("escape tab");
+    assert_eq!(text(&workspace, cx), "abcd\nx?  ");
+    cx.simulate_keystrokes("home");
+    pause(cx);
+    assert_eq!(suggestion(cx), None, "muovere il cursore non è scrivere");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn chat_panels_talk_to_a_program(cx: &mut TestAppContext) {
+    // Risponde un programma vero, da un altro thread.
+    cx.executor().allow_parking();
+    let (config, project) = (temporary(), temporary());
+    let path = project.path().join("a.txt");
+    fs::write(&path, "vecchio").unwrap();
+    let mut host = PluginHost::default();
+    let echo = Echo::default();
+    let entries = echo.entries.clone();
+    host.register(Box::new(echo)).unwrap();
+    let (workspace, cx) = open(Some(&path), host, &config, cx);
+    click("tool-echo.eco", cx);
+    cx.run_until_parked();
+    let shows = |wanted: &str| entries.borrow().iter().any(|entry| entry.text == wanted);
+    // Il cursore è già nel campo, e Invio spedisce.
+    cx.simulate_input("ciao");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |_| shows("ciao"));
+    assert_eq!(text(&workspace, cx), "vecchio");
+
+    click("button-write", cx);
+    wait_until(cx, |_| shows("write true"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "nuovo");
+    assert_eq!(text(&workspace, cx), "nuovo");
+
+    click("button-stop", cx);
+    cx.simulate_input("perso");
+    cx.simulate_keystrokes("enter");
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(!shows("perso") && entries.borrow().len() == 2);
 }
 
 #[cfg(unix)]

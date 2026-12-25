@@ -1,8 +1,10 @@
 // Senza questo, su Windows si aprirebbe anche una console.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat_view;
 mod commands;
 mod compare;
+mod completion;
 mod console;
 mod context_menu;
 mod detect;
@@ -44,8 +46,10 @@ mod workspace;
 use std::{borrow::Cow, path::PathBuf};
 
 use developme_plugin_api::{Plugin, PluginHost};
+use developme_plugin_claude::Claude;
 use developme_plugin_docker::Docker;
 use developme_plugin_git::Git;
+use developme_plugin_local_model::LocalModel;
 use developme_plugin_text_tools::TextTools;
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
@@ -99,17 +103,22 @@ fn main() {
 /// I plugin inclusi. Un caricatore esterno (per esempio WASM) si aggancia qui.
 fn plugins(settings: &mut Settings) -> PluginHost {
     let mut host = PluginHost::default();
-    let included: [Box<dyn Plugin>; 3] = [
+    let included: [Box<dyn Plugin>; 5] = [
         Box::new(Git::default()),
         Box::new(Docker::default()),
+        Box::new(Claude::default()),
+        Box::new(LocalModel::default()),
         Box::new(TextTools),
     ];
-    for plugin in included {
+    for mut plugin in included {
         let manifest = plugin.manifest();
         let disabled = settings
             .preferences()
             .disabled_plugins
             .contains(&manifest.id);
+        if let Some(memory) = settings.preferences().plugin_settings.get(&manifest.id) {
+            plugin.restore(memory);
+        }
         settings.plugins.push((manifest.id, manifest.name));
         if disabled {
             continue;

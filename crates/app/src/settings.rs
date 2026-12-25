@@ -30,11 +30,14 @@ pub struct Preferences {
     pub shell: Option<String>,
     pub line_numbers: bool,
     pub highlight_current_line: bool,
+    pub completion: bool,
     pub autosave: bool,
     pub autosave_seconds: f32,
     pub reopen_project: bool,
     pub local_history: bool,
     pub disabled_plugins: BTreeSet<String>,
+    /// Ciò che ogni plugin ha chiesto di ricordare.
+    pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
     /// Solo le scorciatoie cambiate. `null` significa "nessuna scorciatoia".
     pub keybindings: BTreeMap<String, Option<String>>,
 }
@@ -52,11 +55,13 @@ impl Default for Preferences {
             shell: None,
             line_numbers: true,
             highlight_current_line: true,
+            completion: true,
             autosave: true,
             autosave_seconds: 2.,
             reopen_project: true,
             local_history: true,
             disabled_plugins: BTreeSet::new(),
+            plugin_settings: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
     }

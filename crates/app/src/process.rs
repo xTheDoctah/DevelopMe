@@ -1,7 +1,7 @@
 //! Programmi esterni: comandi brevi dei plugin e processi con output in diretta.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -167,6 +167,107 @@ pub fn stream(process: &Process) -> io::Result<(Running, Receiver<StreamEvent>)>
             .ok();
     });
     Ok((Running { child }, receiver))
+}
+
+pub enum LineEvent {
+    Line(String),
+    Finished(ProcessOutput),
+}
+
+/// Un programma con cui si dialoga una riga alla volta. Lasciandolo cadere, lo si ferma.
+pub struct Conversation {
+    _running: Running,
+    input: Option<mpsc::Sender<String>>,
+}
+
+impl Conversation {
+    /// Falso se il programma non legge più.
+    pub fn write(&self, text: String) -> bool {
+        (self.input.as_ref()).is_some_and(|input| input.send(text).is_ok())
+    }
+}
+
+pub fn converse(process: &Process) -> io::Result<(Conversation, Receiver<LineEvent>)> {
+    let mut command = command(process);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let (input, texts) = mpsc::channel::<String>();
+    let stdin = child.stdin.take();
+    // In un thread: un programma che non legge non deve bloccare l'interfaccia.
+    thread::spawn(move || {
+        let Some(mut stdin) = stdin else { return };
+        for text in texts {
+            if stdin.write_all(text.as_bytes()).is_err() || stdin.flush().is_err() {
+                break;
+            }
+        }
+    });
+    let input = if process.input.is_empty() {
+        Some(input)
+    } else {
+        input.send(process.input.clone()).ok();
+        None
+    };
+    let (errors, error) = mpsc::channel();
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || errors.send(last_part(stderr)).ok());
+    }
+    let stdout = child.stdout.take();
+    let child = Arc::new(Mutex::new(Some(child)));
+    let waiting = child.clone();
+    let (sender, receiver) = async_channel::bounded(256);
+    thread::spawn(move || {
+        let mut lines = stdout.map(io::BufReader::new);
+        let mut line = Vec::new();
+        while let Some(output) = &mut lines {
+            line.clear();
+            match output.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\r', '\n']).to_owned();
+            if sender.send_blocking(LineEvent::Line(text)).is_err() {
+                break;
+            }
+        }
+        // Dopo l'ultima riga, così non se ne perde nessuna.
+        let status = wait(&waiting);
+        let mut stderr = (error.recv_timeout(Duration::from_millis(500))).unwrap_or_default();
+        if let Err(error) = &status {
+            stderr += &format!("\n{error}");
+        }
+        sender
+            .send_blocking(LineEvent::Finished(ProcessOutput {
+                success: status.is_ok_and(|status| status.success()),
+                stdout: String::new(),
+                stderr: stderr.trim().to_owned(),
+            }))
+            .ok();
+    });
+    let conversation = Conversation {
+        _running: Running { child },
+        input,
+    };
+    Ok((conversation, receiver))
+}
+
+/// Legge tutto ma conserva solo la fine, dove di solito c'è l'errore.
+fn last_part(mut output: impl Read) -> String {
+    const LIMIT: usize = 16 * 1024;
+    let mut buffer = [0; 8192];
+    let mut last = Vec::new();
+    while let Ok(count @ 1..) = output.read(&mut buffer) {
+        last.extend_from_slice(&buffer[..count]);
+        if last.len() > 2 * LIMIT {
+            last.drain(..last.len() - LIMIT);
+        }
+    }
+    String::from_utf8_lossy(&last).into_owned()
 }
 
 /// A intervalli, così tra un controllo e l'altro si può fermare il processo.

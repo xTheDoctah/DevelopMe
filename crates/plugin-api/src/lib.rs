@@ -4,16 +4,18 @@
 //! Tutto ciò che attraversa il confine è serializzabile, quindi un futuro caricatore
 //! WASM potrà implementare [`Plugin`] senza cambiare il resto.
 
+pub mod chat;
 mod host;
 
-use std::{ops::Range, path::PathBuf};
+use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use chat::{Chat, ChatEntry, ChatKind};
 pub use host::{PluginHost, RegisterError};
 
 /// Aumenta a ogni modifica incompatibile di questo crate.
-pub const API_VERSION: u32 = 6;
+pub const API_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -57,6 +59,9 @@ pub struct PanelContent {
     pub input: Option<String>,
     /// Ctrl+Invio nel campo di testo equivale al primo.
     pub buttons: Vec<PanelButton>,
+    /// Una conversazione al posto delle righe. Invio nel campo di testo equivale al primo
+    /// pulsante, Maiusc+Invio va a capo.
+    pub chat: Option<Chat>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +191,37 @@ pub enum Action {
     /// Esegue un programma in background, poi chiama `on_response` con
     /// [`Response::Process`].
     RunProcess(Process),
+    /// Avvia un programma con cui dialogare. Ciò che scrive arriva a `on_response` come
+    /// [`Response::Lines`], la fine come [`Response::Process`] con `stdout` vuoto.
+    /// `callback` lo identifica: se ce n'è già uno uguale, lo sostituisce. Se `input` non
+    /// è vuoto il programma riceve quello e poi l'ingresso si chiude.
+    StartProcess(Process),
+    /// Scrive nell'ingresso di un programma avviato con [`Action::StartProcess`].
+    WriteProcess {
+        callback: String,
+        text: String,
+    },
+    /// Ferma un programma avviato con [`Action::StartProcess`]. Non arrivano altre risposte.
+    StopProcess(String),
+    /// Scrive un file, dopo averne messo la versione attuale nella cronologia locale. Poi
+    /// chiama `on_response` con [`Response::Process`].
+    WriteFile {
+        path: PathBuf,
+        text: String,
+        label: String,
+        callback: String,
+    },
+    /// Propone un testo da inserire dove l'utente sta scrivendo. Risponde all'ultimo
+    /// [`Plugin::on_typing`]: se intanto il testo è cambiato, si ignora.
+    Suggest(String),
+    /// Conserva un valore tra un avvio e l'altro. `None` lo toglie.
+    Remember {
+        key: String,
+        value: Option<String>,
+    },
+    /// Il plugin ha cambiato i file del progetto: li rilegge e avvisa gli altri plugin con
+    /// [`Event::WindowActivated`].
+    RefreshProject,
     /// Esegue un programma mostrandone l'output nel pannello Esecuzione. Alla fine, se
     /// `callback` non è vuoto, chiama `on_response`: l'output resta solo nel pannello.
     RunInConsole {
@@ -241,6 +277,9 @@ pub struct Process {
 pub enum Response {
     Process(ProcessOutput),
     Text(String),
+    /// Le righe arrivate dall'ultima volta, da un programma avviato con
+    /// [`Action::StartProcess`].
+    Lines(Vec<String>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +292,19 @@ pub struct ProcessOutput {
 
 pub trait Plugin {
     fn manifest(&self) -> Manifest;
+
+    /// Ciò che il plugin aveva conservato con [`Action::Remember`]. Si chiama all'avvio.
+    fn restore(&mut self, _memory: &BTreeMap<String, String>) {}
+
+    /// Se chiamare [`Plugin::on_typing`]. Copiare il documento ha un costo.
+    fn wants_typing(&self) -> bool {
+        false
+    }
+
+    /// L'utente ha scritto nel codice e poi si è fermato un attimo.
+    fn on_typing(&mut self, _document: &DocumentSnapshot) -> Result<Vec<Action>, String> {
+        Ok(Vec::new())
+    }
 
     fn run_command(
         &mut self,

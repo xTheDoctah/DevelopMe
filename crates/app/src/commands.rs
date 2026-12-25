@@ -18,6 +18,7 @@ actions!(
         Delete,
         DeleteWordLeft,
         DeleteWordRight,
+        Complete,
         Newline,
         NewlineBelow,
         Indent,
@@ -458,6 +459,14 @@ fn builtin() -> Vec<Command> {
         keys,
         mac_keys,
         Box::new(MoveLineDown),
+    );
+    add(
+        "edit.complete",
+        "Mostra i suggerimenti",
+        "Modifica",
+        Some("ctrl-space"),
+        Some("ctrl-space"),
+        Box::new(Complete),
     );
     let (keys, mac_keys) = both("shift-enter");
     add(

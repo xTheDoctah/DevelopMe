@@ -17,6 +17,8 @@ use crate::{
 };
 
 const GUTTER_PADDING: Pixels = px(16.);
+/// Righe mostrate di un testo proposto. Accettandolo si inserisce tutto.
+const MAX_SUGGESTED: usize = 12;
 const CURSOR_WIDTH: Pixels = px(2.);
 
 struct VisibleLine {
@@ -105,6 +107,8 @@ pub struct Prepaint {
     current_line: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
+    /// Le righe del testo proposto, con lo sfondo di quelle che coprono altro testo.
+    suggestion: Vec<(Option<PaintQuad>, Point<Pixels>, ShapedLine)>,
 }
 
 impl Element for EditorElement {
@@ -205,6 +209,13 @@ impl Element for EditorElement {
                 );
                 line.shaped
                     .paint(origin, line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
+            for (background, origin, line) in prepaint.suggestion.drain(..) {
+                if let Some(background) = background {
+                    window.paint_quad(background);
+                }
+                line.paint(origin, line_height, TextAlign::Left, None, window, cx)
                     .ok();
             }
             if focus.is_focused(window)
@@ -422,6 +433,32 @@ fn prepaint(
         })
         .collect();
 
+    let suggested = editor.suggestion.as_deref().zip(cursor_x);
+    let suggestion = suggested.map_or_else(Vec::new, |(text, x)| {
+        let lines = text.lines().take(MAX_SUGGESTED).enumerate();
+        // L'elenco dei suggerimenti sta sotto il cursore.
+        let lines = lines.take(if editor.completion.is_some() {
+            1
+        } else {
+            MAX_SUGGESTED
+        });
+        lines
+            .map(|(index, line)| {
+                let left = if index == 0 { text_left + x } else { text_left };
+                let origin = point(left, layout.row_top(cursor_row + index));
+                let background = (index > 0).then(|| {
+                    let area = size(text_bounds.size.width, line_height);
+                    fill(
+                        Bounds::new(point(text_bounds.left(), origin.y), area),
+                        colors.panel,
+                    )
+                });
+                let text = DisplayLine::new(line, preferences.tab_width).text;
+                (background, origin, shape(text, colors.muted))
+            })
+            .collect()
+    });
+
     // Serve sia al disegno sia, dopo, a mouse e IME.
     editor.layout = Some(EditorLayout {
         text_bounds: layout.text_bounds,
@@ -444,5 +481,6 @@ fn prepaint(
         current_line,
         selections,
         cursor,
+        suggestion,
     }
 }

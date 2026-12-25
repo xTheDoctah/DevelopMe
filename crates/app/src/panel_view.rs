@@ -1,15 +1,17 @@
 //! Disegna il pannello descritto da un plugin: righe, campo di testo e pulsanti.
 
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use developme_core::EditKind;
 use developme_plugin_api::{PanelContent, PanelEvent};
 use gpui::{
-    Context, Entity, EventEmitter, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    Window, div, prelude::*, px, uniform_list,
+    Context, Entity, EventEmitter, FollowMode, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, Window, div, list, prelude::*, px, uniform_list,
 };
 
 use crate::{
+    chat_view,
+    commands::Newline,
     editor::Editor,
     theme,
     widgets::{self, checkbox, field, primary_button},
@@ -27,6 +29,10 @@ pub struct PanelView {
     /// Solo le caselle cambiate dall'utente: le altre seguono il plugin.
     toggled: HashMap<String, bool>,
     input: Entity<Editor>,
+    /// La posizione nella conversazione, se il pannello ne mostra una.
+    messages: ListState,
+    /// Il pannello si è aperto prima di avere un contenuto: il cursore va nel suo campo.
+    focus_input: bool,
 }
 
 impl EventEmitter<PanelViewEvent> for PanelView {}
@@ -36,11 +42,39 @@ impl PanelView {
         Self {
             content: PanelContent::default(),
             toggled: HashMap::new(),
+            focus_input: false,
             input: cx.new(|cx| Editor::field("", cx)),
+            messages: {
+                let messages = ListState::new(0, ListAlignment::Top, px(400.));
+                messages.set_follow_mode(FollowMode::Tail);
+                messages
+            },
         }
     }
 
-    pub fn set_content(&mut self, content: PanelContent, window: &Window, cx: &mut Context<Self>) {
+    pub fn is_chat(&self) -> bool {
+        self.content.chat.is_some()
+    }
+
+    /// Rimisura solo i messaggi cambiati, così chi legge più in alto non perde il segno.
+    fn update_messages(&self, content: &PanelContent) {
+        let entries = |content: &PanelContent| {
+            let chat = content.chat.as_ref();
+            chat.map(|chat| chat.entries.clone()).unwrap_or_default()
+        };
+        let (old, new) = (entries(&self.content), entries(content));
+        let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        if same < old.len() || same < new.len() {
+            self.messages.splice(same..old.len(), new.len() - same);
+        }
+    }
+
+    pub fn set_content(
+        &mut self,
+        content: PanelContent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Se il campo sparisce con il cursore dentro, le scorciatoie non funzionerebbero più.
         if content.input.is_none() && self.input.read(cx).focus.is_focused(window) {
             cx.emit(PanelViewEvent::Leave);
@@ -48,7 +82,11 @@ impl PanelView {
         // Un file uscito dall'elenco e poi tornato riparte dalla scelta del plugin.
         self.toggled
             .retain(|value, _| content.rows.iter().any(|row| row.value == *value));
+        self.update_messages(&content);
         self.content = content;
+        if std::mem::take(&mut self.focus_input) {
+            self.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -67,6 +105,11 @@ impl PanelView {
 
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.announce(cx);
+        self.focus_input = self.content.input.is_none();
+        self.focus(window, cx);
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.content.input.is_some() {
             let focus = self.input.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -88,15 +131,18 @@ impl PanelView {
     }
 
     fn press(&mut self, button: usize, cx: &mut Context<Self>) {
-        let Some(button) = self.content.buttons.get(button) else {
-            return;
-        };
+        if let Some(button) = self.content.buttons.get(button) {
+            self.send(button.value.clone(), cx);
+        }
+    }
+
+    fn send(&mut self, button: String, cx: &mut Context<Self>) {
         let checked = (0..self.content.rows.len())
             .filter(|index| self.is_checked(*index) == Some(true))
             .map(|index| self.content.rows[index].value.clone())
             .collect();
         cx.emit(PanelViewEvent::Plugin(PanelEvent::ButtonPressed {
-            button: button.value.clone(),
+            button,
             input: self.input.read(cx).document.text(),
             checked,
         }));
@@ -106,10 +152,38 @@ impl PanelView {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
             "escape" => cx.emit(PanelViewEvent::Leave),
-            "enter" if keystroke.modifiers.secondary(cx) => self.press(0, cx),
+            "enter" if keystroke.modifiers.secondary(cx) && !self.is_chat() => self.press(0, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// In una conversazione Invio spedisce. Mentre l'altro lavora non fa nulla: il primo
+    /// pulsante serve a fermarlo.
+    fn enter(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        match &self.content.chat {
+            Some(chat) if chat.busy.is_none() => self.press(0, cx),
+            Some(_) => {}
+            None => return cx.propagate(),
+        }
+        cx.stop_propagation();
+    }
+
+    fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let press = cx.listener(|this, button: &String, _, cx| this.send(button.clone(), cx));
+        let press: chat_view::Press = Rc::new(press);
+        list(
+            self.messages.clone(),
+            cx.processor(move |this, index: usize, _, cx| {
+                let entry = (this.content.chat.as_ref()).and_then(|chat| chat.entries.get(index));
+                match entry {
+                    Some(entry) => chat_view::entry(index, entry, press.clone(), cx),
+                    None => div().into_any_element(),
+                }
+            }),
+        )
+        .flex_1()
+        .min_h_0()
     }
 
     fn rows(
@@ -203,16 +277,40 @@ impl Render for PanelView {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::key_down))
-            .when(self.content.rows.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .flex_1()
-                        .px_3()
-                        .py_2()
-                        .text_color(colors.muted)
-                        .child(self.content.empty.clone()),
-                )
+            .capture_action(cx.listener(Self::enter))
+            .when(self.messages.item_count() > 0, |panel| {
+                panel.child(self.conversation(cx))
             })
+            .when_some(
+                self.content
+                    .chat
+                    .as_ref()
+                    .and_then(|chat| chat.busy.clone()),
+                |panel, busy| {
+                    panel.child(
+                        div()
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .truncate()
+                            .text_color(colors.muted)
+                            .child(busy),
+                    )
+                },
+            )
+            .when(
+                self.content.rows.is_empty() && self.messages.item_count() == 0,
+                |panel| {
+                    panel.child(
+                        div()
+                            .flex_1()
+                            .px_3()
+                            .py_2()
+                            .text_color(colors.muted)
+                            .child(self.content.empty.clone()),
+                    )
+                },
+            )
             .when(!self.content.rows.is_empty(), |panel| {
                 panel.child(
                     uniform_list(

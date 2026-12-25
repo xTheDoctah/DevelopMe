@@ -44,6 +44,7 @@ pub const MAXIMIZE: &str = icon!("M3.8 3.8h8.4v8.4H3.8z");
 pub const CHECK: &str = icon!("M3.5 8.3l3 3 6-6.4");
 pub const ACCEPT_RIGHT: &str = icon!("M3.5 3.8L7.7 8l-4.2 4.2", "M8.3 3.8L12.5 8l-4.2 4.2");
 pub const ACCEPT_LEFT: &str = icon!("M12.5 3.8L8.3 8l4.2 4.2", "M7.7 3.8L3.5 8l4.2 4.2");
+pub const COPY: &str = icon!("M5.8 5.8h7.4v7.4H5.8z", "M10.2 5.8V2.8H2.8v7.4h3");
 pub const UP: &str = icon!("M8 13V3", "M4 7l4-4 4 4");
 pub const DOWN: &str = icon!("M8 3v10", "M4 9l4 4 4-4");
 pub const SEARCH: &str = icon!(
