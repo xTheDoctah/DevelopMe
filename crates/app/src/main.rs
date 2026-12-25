@@ -29,6 +29,11 @@ mod sdk;
 mod sdk_actions;
 mod settings;
 mod settings_view;
+mod shell;
+mod terminal;
+mod terminal_element;
+mod terminal_keys;
+mod terminal_panel;
 #[cfg(test)]
 mod tests;
 mod text_prompt;

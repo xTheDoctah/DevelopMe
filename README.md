@@ -60,6 +60,7 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Cerca file e azioni | shift shift | shift shift |
 | Trova azione | ctrl+shift+A | cmd+shift+A |
 | Mostra o nascondi progetto | alt+1 | cmd+1 |
+| Terminale | alt+F12 | alt+F12 |
 | Annulla, ripeti | ctrl+Z, ctrl+shift+Z | cmd+Z, cmd+shift+Z |
 | Duplica riga | ctrl+D | cmd+D |
 | Elimina riga | ctrl+Y | cmd+backspace |
@@ -173,6 +174,19 @@ poi vengono copiate lì.
 
 L'output non è un terminale: i programmi che chiedono input da tastiera non funzionano. Uscendo
 dall'editor, i programmi avviati si fermano.
+
+## Terminale
+
+Il pannello Terminale (alt+F12) apre la shell del sistema nella cartella del progetto, con una scheda
+per ogni shell. Dal clic destro su un file o una cartella, "Apri nel terminale" parte da lì.
+
+La freccia accanto alle schede, o Vista → Shell del terminale…, elenca le shell installate: su Linux
+e macOS quelle di `/etc/shells` e PowerShell, su Windows PowerShell, Prompt dei comandi, WSL e Git
+Bash. La scelta resta per le volte successive, in `settings.json` alla voce `shell`.
+
+Ctrl+lettera va alla shell, quindi si copia e incolla con ctrl+shift+C e ctrl+shift+V (cmd+C e cmd+V
+su macOS) o con il clic destro. Shift+PagSu e shift+PagGiù scorrono; con shift si seleziona anche
+nei programmi che usano il mouse. Uscendo dal terminale l'editor rilegge i file del progetto.
 
 ## Docker
 

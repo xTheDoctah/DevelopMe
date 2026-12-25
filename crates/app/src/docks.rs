@@ -20,6 +20,7 @@ use crate::{
 
 pub const PROJECT: &str = "project";
 pub const RUN: &str = "run";
+pub const TERMINAL: &str = "terminal";
 const STRIPE_WIDTH: Pixels = px(40.);
 pub const STATUS_HEIGHT: Pixels = px(28.);
 const MIN_SIZE: f32 = 120.;
@@ -251,6 +252,11 @@ impl Workspace {
         self.layout.dock_mut(side).open = Some(id.to_owned());
         if let Some(panel) = panel {
             panel.update(cx, |panel, cx| panel.shown(window, cx));
+        }
+        if id == TERMINAL {
+            self.terminal_shown(window, cx);
+            let terminals = self.terminals.clone();
+            terminals.update(cx, |terminals, cx| terminals.focus(window, cx));
         }
         self.save_session(cx);
         cx.notify();
@@ -498,6 +504,7 @@ impl Workspace {
         };
         let content: AnyElement = match (&tool.panel, &self.tree) {
             _ if tool.id == RUN => self.console.clone().into_any_element(),
+            _ if tool.id == TERMINAL => self.terminals.clone().into_any_element(),
             (Some((panel, _)), _) => panel.clone().into_any_element(),
             (None, Some((tree, _))) => tree.clone().into_any_element(),
             (None, None) => no_folder(cx).into_any_element(),

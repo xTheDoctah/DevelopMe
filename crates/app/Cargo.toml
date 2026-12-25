@@ -14,6 +14,7 @@ developme-plugin-api.workspace = true
 developme-plugin-docker.workspace = true
 developme-plugin-git.workspace = true
 developme-plugin-text-tools.workspace = true
+alacritty_terminal.workspace = true
 async-channel.workspace = true
 dirs.workspace = true
 gpui.workspace = true

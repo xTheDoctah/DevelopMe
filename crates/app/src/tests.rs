@@ -1230,3 +1230,70 @@ fn programs_run_with_the_version_of_the_project(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn terminal_runs_the_shell_in_the_project(cx: &mut TestAppContext) {
+    // Risponde una shell vera, da un altro thread.
+    cx.executor().allow_parking();
+    let (config, project) = (temporary(), temporary());
+    let root = fs::canonicalize(project.path()).unwrap();
+    fs::create_dir(root.join("dentro")).unwrap();
+    fs::write(root.join("a.txt"), "x").unwrap();
+    fs::write(
+        config.path().join("settings.json"),
+        r#"{"shell": "/bin/sh"}"#,
+    )
+    .unwrap();
+    let (workspace, cx) = open(Some(&root), all_plugins(), &config, cx);
+    let shown = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let terminal = workspace.terminals.read(cx).terminal();
+            terminal.map(|terminal| terminal.read(cx).text())
+        })
+    };
+    assert_eq!(shown(cx), None);
+    press("view.terminal", cx);
+    cx.run_until_parked();
+    // Il testo passa dalla shell, e Ctrl+O e Ctrl+S non arrivano all'editor.
+    cx.simulate_input("echo $((40+2)) > esito; pwd; echo");
+    cx.simulate_keystrokes("space f i n e enter");
+    wait_until(cx, |cx| {
+        shown(cx)
+            .unwrap()
+            .contains(&format!("{}\n", root.display()))
+    });
+    wait_until(cx, |_| root.join("esito").exists());
+    assert_eq!(fs::read_to_string(root.join("esito")).unwrap(), "42\n");
+
+    // Ctrl+C ferma il programma.
+    cx.simulate_input("sleep 100; echo dopo > dopo");
+    cx.simulate_keystrokes("enter");
+    std::thread::sleep(Duration::from_millis(200));
+    cx.simulate_keystrokes("ctrl-c");
+    cx.simulate_input("echo libero > libero");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |_| root.join("libero").exists());
+
+    // Dal menu di una cartella si apre lì.
+    right_click("tree-dentro", cx);
+    click("item-terminal", cx);
+    cx.run_until_parked();
+    cx.simulate_input("echo > qui");
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, |_| root.join("dentro/qui").exists());
+
+    // Finite le shell il pannello si chiude e si torna a scrivere nell'editor.
+    cx.simulate_input("exit");
+    cx.simulate_keystrokes("enter");
+    let open = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.is_tool_open("terminal"))
+    };
+    wait_until(cx, |cx| shown(cx).unwrap().contains("libero"));
+    assert!(open(cx));
+    click("close-terminal-0", cx);
+    cx.run_until_parked();
+    assert!(!open(cx));
+    cx.simulate_input("ciao");
+    assert_eq!(text(&workspace, cx), "ciao");
+}

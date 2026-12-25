@@ -24,7 +24,7 @@ use crate::{
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
     context_menu::ContextMenu,
     detect,
-    docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, Tool, hint},
+    docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, TERMINAL, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
     frame,
@@ -43,6 +43,7 @@ use crate::{
     sdk_actions::{INSTALLED, Installing},
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
+    terminal_panel::TerminalPanel,
     text_prompt::{TextPrompt, TextPromptEvent},
     theme,
     widgets::icon_button,
@@ -86,6 +87,8 @@ pub struct Workspace {
     pub merge: Option<(Entity<MergeView>, Subscription)>,
     pub console: Entity<ConsoleView>,
     _console_finished: Subscription,
+    pub terminals: Entity<TerminalPanel>,
+    _terminal_events: Subscription,
     /// Le configurazioni salvate, poi quelle riconosciute dal progetto.
     configurations: Vec<RunConfiguration>,
     pub selected_run: Option<String>,
@@ -182,10 +185,19 @@ impl Workspace {
         tools.push(Tool {
             id: RUN.into(),
             title: "Esecuzione".into(),
-            icon: icons::RUN_PANEL.into(),
+            icon: icons::PLAY.into(),
             side: DockSide::Bottom,
             panel: None,
         });
+        tools.push(Tool {
+            id: TERMINAL.into(),
+            title: "Terminale".into(),
+            icon: icons::TERMINAL.into(),
+            side: DockSide::Bottom,
+            panel: None,
+        });
+        let terminals = cx.new(TerminalPanel::new);
+        let terminal_events = cx.subscribe_in(&terminals, window, Self::terminal_event);
         let console = cx.new(ConsoleView::new);
         let console_finished = cx.subscribe_in(&console, window, Self::console_finished);
         let session = cx.global::<Settings>().session();
@@ -208,6 +220,8 @@ impl Workspace {
             merge: None,
             console,
             _console_finished: console_finished,
+            terminals,
+            _terminal_events: terminal_events,
             configurations: Vec::new(),
             selected_run: session.selected_run,
             project_name: None,
@@ -244,6 +258,9 @@ impl Workspace {
             this.show(problems, true, cx);
         }
         this.save_session(cx);
+        if this.is_tool_open(TERMINAL) {
+            this.terminal_shown(window, cx);
+        }
         for tool in &this.tools {
             if let Some((panel, _)) = &tool.panel
                 && this.is_tool_open(&tool.id)
@@ -2013,6 +2030,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::recover_deleted))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::choose_sdk))
+            .on_action(cx.listener(Self::new_terminal))
+            .on_action(cx.listener(Self::choose_shell))
+            .on_action(cx.listener(Self::terminal_menu))
             .on_action(cx.listener(Self::use_sdk))
             .on_action(cx.listener(Self::install_sdk))
             .on_action(cx.listener(Self::detect_project))

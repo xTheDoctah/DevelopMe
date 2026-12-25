@@ -12,8 +12,8 @@ use gpui::{
 
 use crate::{
     commands::{
-        self, CopyText, EditorMenu, FileAction, FileCommand, FilePluginCommand, OpenFile,
-        RecoverDeleted, RunFile, ShowLocalHistory, TabAction, TabCommand,
+        self, CopyText, EditorMenu, FileAction, FileCommand, FilePluginCommand, NewTerminal,
+        OpenFile, RecoverDeleted, RunFile, ShowLocalHistory, TabAction, TabCommand,
     },
     detect,
     editor::Editor,
@@ -39,6 +39,10 @@ impl MenuItem {
             enabled: true,
             action: Box::new(action),
         })
+    }
+
+    pub fn enabled(self, enabled: bool) -> Self {
+        Self { enabled, ..self }
     }
 
     pub fn command(command: &commands::Command, cx: &App) -> Option<Self> {
@@ -367,6 +371,16 @@ impl Workspace {
         };
         if path.exists() {
             items.push(MenuItem::new("reveal", "Mostra nel gestore file", reveal));
+            let folder = if path.is_dir() {
+                Some(path)
+            } else {
+                path.parent()
+            };
+            let terminal = NewTerminal {
+                shell: None,
+                directory: folder.map(Path::to_owned),
+            };
+            items.push(MenuItem::new("terminal", "Apri nel terminale", terminal));
         }
         items.push(None);
         items.push(match path.is_dir() {

@@ -26,6 +26,8 @@ pub struct Preferences {
     /// Altezza della riga rispetto al font.
     pub line_height: f32,
     pub tab_width: usize,
+    /// Il programma del terminale. `None` usa la shell del sistema.
+    pub shell: Option<String>,
     pub line_numbers: bool,
     pub highlight_current_line: bool,
     pub autosave: bool,
@@ -47,6 +49,7 @@ impl Default for Preferences {
             editor_font_size: 14.,
             line_height: 1.5,
             tab_width: 4,
+            shell: None,
             line_numbers: true,
             highlight_current_line: true,
             autosave: true,

@@ -6,7 +6,7 @@ use developme_core::Movement;
 use developme_plugin_api::PluginHost;
 use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem,
-    OperatingSystem, actions,
+    NoAction, OperatingSystem, actions,
 };
 
 use crate::{sdk::Kind, settings::Settings};
@@ -53,6 +53,7 @@ actions!(
         SearchEverywhere,
         OpenSettings,
         RunSelected,
+        ChooseShell,
         ChooseRun,
         StopRun,
         EditRunConfigurations,
@@ -159,6 +160,22 @@ pub struct UseSdk {
 pub struct InstallSdk {
     pub kind: Kind,
     pub version: String,
+}
+
+/// Senza `shell` usa quella preferita, altrimenti la ricorda. Senza `directory`, nel progetto.
+#[derive(Clone, Default, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct NewTerminal {
+    pub shell: Option<String>,
+    pub directory: Option<std::path::PathBuf>,
+}
+
+/// Clic destro in un terminale.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct TerminalMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+    pub has_selection: bool,
 }
 
 /// Senza `path`, del file aperto.
@@ -522,6 +539,32 @@ fn builtin() -> Vec<Command> {
         }),
     );
     add(
+        "view.terminal",
+        "Pannello Terminale",
+        "Vista",
+        Some("alt-f12"),
+        Some("alt-f12"),
+        Box::new(ToggleTool {
+            id: crate::docks::TERMINAL.into(),
+        }),
+    );
+    add(
+        "terminal.new",
+        "Nuovo terminale",
+        "Terminale",
+        None,
+        None,
+        Box::<NewTerminal>::default(),
+    );
+    add(
+        "terminal.shell",
+        "Shell del terminale…",
+        "Terminale",
+        None,
+        None,
+        Box::new(ChooseShell),
+    );
+    add(
         "run.run",
         "Esegui",
         "Esegui",
@@ -682,6 +725,13 @@ pub fn apply(cx: &mut App) {
             }
         }
     }
+    // Nel terminale questi tasti sono della shell: Ctrl+S, Ctrl+O e simili non devono
+    // arrivare all'editor.
+    let letters = ('a'..='z').map(|letter| format!("ctrl-{letter}"));
+    for keys in letters.chain(["alt-left", "alt-right"].map(str::to_owned)) {
+        let action = Box::new(NoAction {});
+        bindings.push(binding(&keys, action, Some("Terminal"), cx).expect("tasti validi"));
+    }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     cx.global_mut::<Settings>().problems.extend(problems);
@@ -787,6 +837,9 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "-",
                 "view.project",
                 "view.run",
+                "view.terminal",
+                "terminal.new",
+                "terminal.shell",
             ],
         ),
     ];

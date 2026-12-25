@@ -19,7 +19,8 @@ macro_rules! icon {
 }
 
 pub const PROJECT: &str = icon!("M1.8 12.7V3.3h4.4l1.5 1.9h6.5v7.5z");
-pub const RUN_PANEL: &str = icon!(
+pub const PLUS: &str = icon!("M8 3.2v9.6", "M3.2 8h9.6");
+pub const TERMINAL: &str = icon!(
     "M1.8 2.8h12.4v10.4H1.8z",
     "M4.3 6l2.2 2-2.2 2",
     "M8.3 10.3h3"
@@ -116,7 +117,7 @@ pub fn file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {
         "json" | "yaml" | "yml" | "toml" => (BRACES, yellow),
         "md" | "markdown" => (MARKDOWN, blue),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" => (IMAGE, green),
-        "sh" | "bash" | "zsh" | "fish" | "bat" | "cmd" | "ps1" => (RUN_PANEL, green),
+        "sh" | "bash" | "zsh" | "fish" | "bat" | "cmd" | "ps1" => (TERMINAL, green),
         _ => (TEXT, colors.muted),
     }
 }
