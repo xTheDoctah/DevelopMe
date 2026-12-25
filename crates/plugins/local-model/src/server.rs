@@ -15,6 +15,8 @@ use crate::{
 
 /// In token. Di più rallenta molto i modelli che non stanno tutti nella scheda grafica.
 const CONTEXT: usize = 16_384;
+/// Per completare il codice basta meno, e occupa meno memoria.
+const FILL_CONTEXT: usize = 4_096;
 /// In caratteri: lascia posto a istruzioni, strumenti e risposta.
 const HISTORY: usize = 36_000;
 
@@ -137,8 +139,10 @@ fn is_local(address: &str) -> bool {
         .any(|host| address.contains(&format!("//{host}")))
 }
 
-/// Chiede cosa scrivere tra due pezzi di codice. La risposta è una riga sola.
-pub fn fill_in(model: &str, before: &str, after: &str) -> Process {
+/// Chiede cosa scrivere tra due pezzi di codice. La risposta è una riga sola. `chats` dice
+/// che lo stesso modello serve alla conversazione: con un altro contesto Ollama lo
+/// ricaricherebbe a ogni passaggio dall'una all'altra.
+pub fn fill_in(model: &str, before: &str, after: &str, chats: bool) -> Process {
     let ollama = &SERVERS[1];
     let body = json!({
         "model": model,
@@ -147,7 +151,7 @@ pub fn fill_in(model: &str, before: &str, after: &str) -> Process {
         "suffix": if after.is_empty() { "\n" } else { after },
         "stream": false,
         "options": {
-            "num_ctx": 4096,
+            "num_ctx": if chats { CONTEXT } else { FILL_CONTEXT },
             "num_predict": 96,
             "temperature": 0,
             "stop": ["\n\n", "<|file_separator|>", "<|fim_prefix|>", "<|endoftext|>"],
@@ -200,6 +204,11 @@ fn curl(address: &str) -> Process {
         },
         ..Process::default()
     }
+}
+
+/// [`Model::key`] di un modello di Ollama.
+pub fn ollama_key(name: &str) -> String {
+    format!("{}/{name}", SERVERS[1].name)
 }
 
 impl Model {

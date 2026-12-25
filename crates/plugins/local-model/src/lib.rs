@@ -160,7 +160,9 @@ impl Plugin for LocalModel {
             return Ok(vec![Action::StopProcess(FILL.into())]);
         }
         self.after = text[cursor..to].to_owned();
-        let mut process = server::fill_in(model, before, &self.after);
+        let chat = self.model.as_ref().map(Model::key);
+        let chats = chat.or_else(|| self.preferred.clone()) == Some(server::ollama_key(model));
+        let mut process = server::fill_in(model, before, &self.after, chats);
         process.callback = FILL.into();
         // Sostituisce la richiesta precedente, che il server smette di elaborare.
         Ok(vec![Action::StartProcess(process)])
@@ -437,7 +439,10 @@ impl LocalModel {
             }
             return self.fail("Il modello non ha risposto", &error);
         }
-        let (text, calls) = answer.finish();
+        let (mut text, mut calls) = answer.finish();
+        if calls.is_empty() && !self.without_tools {
+            (text, calls) = tools::written_in(&text);
+        }
         if text.is_empty() && calls.is_empty() {
             return self.fail(
                 "Risposta vuota",
@@ -613,7 +618,7 @@ impl LocalModel {
         if let Some(answer) = self
             .answer
             .as_ref()
-            .filter(|answer| !answer.text.is_empty())
+            .filter(|answer| !answer.text.is_empty() && !tools::may_be_written(&answer.text))
         {
             entries.push(ChatEntry::new(ChatKind::Assistant, "", answer.text.clone()));
         }

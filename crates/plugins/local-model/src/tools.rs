@@ -88,6 +88,56 @@ pub fn definitions() -> Value {
     ])
 }
 
+/// Certi modelli, come qwen2.5-coder, scrivono gli strumenti che vogliono usare nel testo
+/// della risposta. Li restituisce con il testo che li precede.
+pub fn written_in(text: &str) -> (String, Vec<Call>) {
+    let definitions = definitions();
+    let exists = |name: &str| {
+        let mut tools = definitions.as_array().into_iter().flatten();
+        tools.any(|tool| tool["function"]["name"] == name)
+    };
+    let mut calls = Vec::new();
+    let mut before = text;
+    let mut position = 0;
+    while let Some(next) = text[position..].find('{') {
+        let start = position + next;
+        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
+        let Some(Ok(value)) = values.next() else {
+            position = start + 1;
+            continue;
+        };
+        position = start + values.byte_offset();
+        let name = value["name"].as_str().filter(|name| exists(name));
+        if let (Some(name), true) = (name, value["arguments"].is_object()) {
+            if calls.is_empty() {
+                before = &text[..start];
+            }
+            calls.push(Call {
+                id: format!("call_{}", calls.len()),
+                name: name.to_owned(),
+                arguments: value["arguments"].to_string(),
+            });
+        }
+    }
+    if !calls.is_empty() {
+        for opening in ["<tool_call>", "```json", "```"] {
+            before = before.trim_end();
+            before = before.strip_suffix(opening).unwrap_or(before);
+        }
+    }
+    (before.trim().to_owned(), calls)
+}
+
+/// Una risposta ancora a metà che sembra uno strumento scritto nel testo.
+pub fn may_be_written(text: &str) -> bool {
+    let mut text = text.trim_start();
+    for opening in ["<tool_call>", "```json"] {
+        text = text.strip_prefix(opening).unwrap_or(text).trim_start();
+    }
+    let text: String = (text.chars().filter(|c| !c.is_whitespace()).take(7)).collect();
+    text.starts_with('{') && "{\"name\"".starts_with(&text)
+}
+
 impl Call {
     pub fn values(&self) -> Value {
         let values = serde_json::from_str(&self.arguments);

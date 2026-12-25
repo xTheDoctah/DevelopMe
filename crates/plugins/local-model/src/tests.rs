@@ -261,6 +261,16 @@ fn code_is_completed_only_by_the_chosen_model() {
         (&json!("coder"), &json!("let è = "))
     );
     assert_eq!(body["suffix"], "\n}");
+    // Se serve anche alla conversazione usa lo stesso contesto, o Ollama lo ricaricherebbe.
+    assert_eq!(body["options"]["num_ctx"], 4_096);
+    model.model = None;
+    model.preferred = Some("Ollama/coder".into());
+    let actions = model.on_typing(&document).unwrap();
+    let [Action::StartProcess(process)] = &actions[..] else {
+        panic!("{actions:?}");
+    };
+    let body: Value = serde_json::from_str(&process.input).unwrap();
+    assert_eq!(body["options"]["num_ctx"], 16_384);
     let answer = json!({"response": "1;\n}"}).to_string();
     let actions = respond(&mut model, FILL, Response::Lines(vec![answer]));
     assert_eq!(actions, [Action::Suggest("1;".into())]);
@@ -273,4 +283,36 @@ fn code_is_completed_only_by_the_chosen_model() {
     let error = json!({"error": "does not support insert"}).to_string();
     respond(&mut model, FILL, Response::Lines(vec![error]));
     assert!(!model.wants_typing());
+}
+
+#[test]
+fn tools_written_in_the_text_are_used() {
+    let (_folder, mut model) = started();
+    let edit = json!({"name": "edit_file", "arguments":
+        {"path": "src/a.rs", "old": "fn uno() {}", "new": "fn tre() {}"}});
+    let line = json!({"message": {"content": format!("Correggo.\n```json\n{edit}\n```")}});
+    respond(&mut model, ANSWER, Response::Lines(vec![line.to_string()]));
+    respond(&mut model, ANSWER, Response::Process(OK));
+    assert_eq!(model.entries.last().unwrap().text, "Correggo.");
+    assert!(model.question.is_some(), "serve comunque il permesso");
+
+    let two = r#"<tool_call>{"name": "list_files", "arguments": {}}</tool_call>
+        <tool_call>{"name": "read_file", "arguments": {"path": "a"}}</tool_call>"#;
+    let (text, calls) = tools::written_in(two);
+    let names: Vec<_> = calls.iter().map(|call| call.name.as_str()).collect();
+    assert_eq!(
+        (text.as_str(), &names[..]),
+        ("", &["list_files", "read_file"][..])
+    );
+
+    // Il codice e gli altri JSON restano testo.
+    for text in [
+        "fn a() { b }",
+        r#"{"name": "statistiche", "arguments": {}}"#,
+        r#"{"name": "read_file"}"#,
+    ] {
+        assert_eq!(tools::written_in(text), (text.into(), Vec::new()));
+    }
+    assert!(tools::may_be_written("```json\n{\n  \"na") && tools::may_be_written(two));
+    assert!(!tools::may_be_written("{\"versione\"") && !tools::may_be_written("Ecco"));
 }
