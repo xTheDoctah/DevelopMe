@@ -876,15 +876,21 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
     {
         view.extend(panels);
     }
-    // Un menu per ogni plugin che ha comandi.
+    // Un solo menu per tutti i plugin, con una linea tra l'uno e l'altro.
+    let mut items: Vec<Option<&Command>> = Vec::new();
     for command in commands
         .iter()
         .filter(|command| command.id.starts_with("plugin."))
     {
-        match menus.last_mut() {
-            Some((title, items)) if *title == command.group => items.push(Some(command)),
-            _ => menus.push((command.group.clone(), vec![Some(command)])),
+        if let Some(Some(previous)) = items.last()
+            && previous.group != command.group
+        {
+            items.push(None);
         }
+        items.push(Some(command));
+    }
+    if !items.is_empty() {
+        menus.push(("Plugin".into(), items));
     }
     menus
 }

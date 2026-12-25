@@ -683,6 +683,27 @@ fn top_menu_runs_commands_on_the_editor(cx: &mut TestAppContext) {
     assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn plugins_share_one_menu(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (workspace, cx) = open(None, all_plugins(), &config, cx);
+    cx.update(|_, cx| {
+        let menus = commands::menus(cx);
+        let titles: Vec<_> = menus.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["File", "Modifica", "Esegui", "Vista", "Plugin"]);
+        let lines = menus[4].1.iter().filter(|item| item.is_none()).count();
+        assert_eq!(lines, 4, "una linea tra un plugin e l'altro");
+    });
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("a");
+    press("edit.select-all", cx);
+    click("menu-Plugin", cx);
+    click("item-plugin.text-tools.uppercase", cx);
+    assert_eq!(text(&workspace, cx), "B\nA");
+}
+
 #[gpui::test]
 fn shortcuts_can_be_changed_removed_and_reset(cx: &mut TestAppContext) {
     let config = temporary();

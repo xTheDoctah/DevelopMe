@@ -87,6 +87,9 @@ impl Workspace {
                 )
                 .child(
                     popup(colors)
+                        .id("menu-dropdown")
+                        .max_h_full()
+                        .overflow_y_scroll()
                         .absolute()
                         .top_0()
                         .left(left)

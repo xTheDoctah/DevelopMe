@@ -79,7 +79,7 @@ da Impostazioni, Generale.
 ## Git
 
 È un plugin incluso e usa il comando `git` installato, con la tua configurazione. I comandi
-sono nel menu Git. La barra di stato mostra ramo e modifiche, l'albero colora i file cambiati.
+sono nel menu Plugin. La barra di stato mostra ramo e modifiche, l'albero colora i file cambiati.
 
 | Azione | Linux e Windows | macOS |
 |---|---|---|
@@ -268,7 +268,7 @@ Un plugin implementa il trait `Plugin`. Riceve una copia del documento e restitu
 azioni; l'editor le controlla e le applica come un solo passo di annullamento.
 
 - `manifest` dichiara nome e comandi, che compaiono da soli nella palette,
-  in un menu proprio e tra le scorciatoie.
+  nel menu Plugin e tra le scorciatoie.
 - `run_command` esegue un comando.
 - `on_event` reagisce a apertura, salvataggio imminente e salvataggio avvenuto.
 - `panels` nel manifest e `Action::SetPanel` aggiungono pannelli con righe, caselle, un campo
