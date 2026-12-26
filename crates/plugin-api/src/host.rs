@@ -68,6 +68,19 @@ impl PluginHost {
         Ok(())
     }
 
+    /// Toglie un plugin. Falso se non c'era.
+    pub fn unregister(&mut self, plugin: &str) -> bool {
+        let before = self.plugins.len();
+        self.plugins.retain(|(manifest, _)| manifest.id != plugin);
+        self.plugins.len() < before
+    }
+
+    pub fn contains(&self, plugin: &str) -> bool {
+        self.plugins
+            .iter()
+            .any(|(manifest, _)| manifest.id == plugin)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
     }
@@ -153,6 +166,34 @@ impl PluginHost {
         let (manifest, plugin) = self.find(plugin)?;
         plugin
             .on_response(callback, response, document)
+            .map_err(|error| format!("{}: {error}", manifest.name))
+    }
+
+    /// Consegna a `assistant` un compito deciso da un altro plugin.
+    pub fn assign(
+        &mut self,
+        assistant: &str,
+        text: &str,
+        document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let (manifest, plugin) = self.find(assistant).map_err(|_| {
+            format!("l'assistente {assistant} non è attivo: si attiva in Impostazioni, Plugin")
+        })?;
+        plugin
+            .on_task(text, document)
+            .map_err(|error| format!("{}: {error}", manifest.name))
+    }
+
+    /// Consegna l'evento a un solo plugin.
+    pub fn emit_to(
+        &mut self,
+        plugin: &str,
+        event: Event,
+        document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        let (manifest, plugin) = self.find(plugin)?;
+        plugin
+            .on_event(event, document)
             .map_err(|error| format!("{}: {error}", manifest.name))
     }
 

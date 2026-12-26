@@ -1,0 +1,14 @@
+# Per usarlo come punto di partenza, copia questa cartella e scrivi per esteso ciò che qui
+# viene dal workspace: `version`, `edition = "2024"` e il percorso di `crates/plugin-sdk`.
+[package]
+name = "conta-parole"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# Così cargo produce un file `.wasm`. Per includerlo nell'editor serve anche "rlib".
+crate-type = ["cdylib"]
+
+[dependencies]
+developme-plugin-sdk.workspace = true

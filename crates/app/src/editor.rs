@@ -39,6 +39,8 @@ pub struct Editor {
     /// Il testo proposto dopo il cursore, da accettare con Tab.
     pub suggestion: Option<String>,
     pub completion: Option<Completion>,
+    /// Le occorrenze da evidenziare, in ordine. Quella selezionata è l'attuale.
+    pub matches: Vec<Range<usize>>,
 }
 
 impl Editor {
@@ -57,6 +59,7 @@ impl Editor {
             typed: false,
             suggestion: None,
             completion: None,
+            matches: Vec::new(),
         }
     }
 
@@ -98,6 +101,35 @@ impl Editor {
         self.reveal_cursor = true;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
+    }
+
+    pub fn select(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+        self.document.set_selection(Selection {
+            anchor: range.start,
+            head: range.end,
+        });
+        self.changed(window, cx);
+    }
+
+    /// La posizione in `matches` dell'occorrenza selezionata.
+    pub fn current_match(&self) -> Option<usize> {
+        let selection = self.document.selection().range();
+        let at = (self.matches).partition_point(|found| found.start < selection.start);
+        (self.matches.get(at) == Some(&selection)).then_some(at)
+    }
+
+    /// L'occorrenza dopo o prima del cursore. Agli estremi ricomincia dall'altra parte.
+    pub fn neighbour(&self, forward: bool) -> Option<Range<usize>> {
+        let start = self.document.selection().range().start;
+        let current = usize::from(self.current_match().is_some());
+        let at = self.matches.partition_point(|found| found.start < start);
+        let last = self.matches.len().checked_sub(1)?;
+        let at = match forward {
+            true if at + current > last => 0,
+            true => at + current,
+            false => at.checked_sub(1).unwrap_or(last),
+        };
+        self.matches.get(at).cloned()
     }
 
     fn edit(&mut self, window: &Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut Document)) {

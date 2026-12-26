@@ -1,10 +1,11 @@
 //! Contratto tra l'editor e i plugin.
 //!
 //! Un plugin riceve dati e restituisce [`Action`]: non tocca mai lo stato dell'editor.
-//! Tutto ciò che attraversa il confine è serializzabile, quindi un futuro caricatore
-//! WASM potrà implementare [`Plugin`] senza cambiare il resto.
+//! Tutto ciò che attraversa il confine è serializzabile: lo stesso codice può essere
+//! compilato con l'editor oppure in un file `.wasm`, da installare a parte (vedi [`external`]).
 
 pub mod chat;
+pub mod external;
 mod host;
 
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
@@ -15,7 +16,7 @@ pub use chat::{Chat, ChatEntry, ChatKind};
 pub use host::{PluginHost, RegisterError};
 
 /// Aumenta a ogni modifica incompatibile di questo crate.
-pub const API_VERSION: u32 = 7;
+pub const API_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -24,6 +25,9 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// Il plugin ha un menu suo nella barra, con il suo nome. Senza, i comandi si trovano
+    /// nella palette.
+    pub menu: bool,
     pub commands: Vec<Command>,
     pub panels: Vec<Panel>,
 }
@@ -52,6 +56,8 @@ pub enum DockSide {
 /// Cosa mostra un pannello. Lo disegna l'editor, con il tema dell'utente.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PanelContent {
+    /// Un riepilogo sopra le righe.
+    pub summary: Option<Summary>,
     pub rows: Vec<PanelRow>,
     /// Testo mostrato se non ci sono righe.
     pub empty: String,
@@ -62,6 +68,20 @@ pub struct PanelContent {
     /// Una conversazione al posto delle righe. Invio nel campo di testo equivale al primo
     /// pulsante, Maiusc+Invio va a capo.
     pub chat: Option<Chat>,
+}
+
+/// Quanti elementi ci sono in ogni stato: un numero per parte e una barra in proporzione.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    pub title: String,
+    pub parts: Vec<SummaryPart>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryPart {
+    pub label: String,
+    pub count: usize,
+    pub mark: Option<MarkKind>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +231,15 @@ pub enum Action {
         label: String,
         callback: String,
     },
+    /// Affida un compito a un altro plugin, che lo riceve in [`Plugin::on_task`]. Poi chiama
+    /// `on_response` con [`Response::Process`], che dice solo se il compito è stato
+    /// accettato: se no, il motivo è in `stderr`.
+    Assign {
+        /// L'identificatore del plugin.
+        assistant: String,
+        text: String,
+        callback: String,
+    },
     /// Propone un testo da inserire dove l'utente sta scrivendo. Risponde all'ultimo
     /// [`Plugin::on_typing`]: se intanto il testo è cambiato, si ignora.
     Suggest(String),
@@ -328,6 +357,15 @@ pub trait Plugin {
         _document: &DocumentSnapshot,
     ) -> Result<Vec<Action>, String> {
         Ok(Vec::new())
+    }
+
+    /// Un compito affidato da un altro plugin con [`Action::Assign`]. Un errore lo rifiuta.
+    fn on_task(
+        &mut self,
+        _text: &str,
+        _document: &DocumentSnapshot,
+    ) -> Result<Vec<Action>, String> {
+        Err("non accetta compiti".into())
     }
 
     fn on_panel(

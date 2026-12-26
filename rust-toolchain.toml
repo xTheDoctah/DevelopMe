@@ -2,3 +2,5 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
+# Per i plugin esterni: i test ne compilano alcuni.
+targets = ["wasm32-unknown-unknown"]

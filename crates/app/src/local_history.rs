@@ -12,7 +12,8 @@ use std::{
 use developme_core::{Document, write_file};
 use serde::{Deserialize, Serialize};
 
-const MAX_FILE: usize = 2 * 1024 * 1024;
+/// I file più grandi non si conservano.
+pub const MAX_FILE: usize = 2 * 1024 * 1024;
 const MAX_TOTAL: usize = 20 * 1024 * 1024;
 const MAX_VERSIONS: usize = 100;
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);

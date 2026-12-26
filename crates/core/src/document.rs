@@ -5,6 +5,7 @@ use std::{
     io,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use ropey::Rope;
@@ -93,6 +94,8 @@ struct Transaction {
 #[derive(Debug)]
 pub struct Document {
     rope: Rope,
+    /// Vedi [`Document::version`].
+    version: u64,
     selection: Selection,
     /// Colonna da mantenere attraversando righe più corte.
     goal_column: Option<usize>,
@@ -112,6 +115,11 @@ pub struct Document {
     syntax: RefCell<Vec<State>>,
 }
 
+fn next_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
@@ -128,6 +136,7 @@ impl Document {
     pub fn new(text: &str) -> Self {
         Self {
             rope: Rope::from_str(text),
+            version: next_version(),
             selection: Selection::default(),
             goal_column: None,
             undo: Vec::new(),
@@ -188,7 +197,7 @@ impl Document {
                 let start = self.line_start(self.line_count() - 1);
                 self.remove(start..self.len());
             }
-            self.forget_syntax(self.len());
+            self.will_change(self.len());
             self.rope.insert(self.rope.len_chars(), part);
         }
         if self.len() > limit {
@@ -238,13 +247,14 @@ impl Document {
     }
 
     /// Da chiamare prima di cambiare il testo da `offset` in poi.
-    fn forget_syntax(&mut self, offset: usize) {
+    fn will_change(&mut self, offset: usize) {
+        self.version = next_version();
         let line = self.line_of(offset);
         self.syntax.get_mut().truncate(line + 1);
     }
 
     fn remove(&mut self, range: Range<usize>) {
-        self.forget_syntax(range.start);
+        self.will_change(range.start);
         let chars = self.rope.byte_to_char(range.start)..self.rope.byte_to_char(range.end);
         self.rope.remove(chars);
         let moved = |offset: usize| match offset {
@@ -331,6 +341,11 @@ impl Document {
 
     pub fn len(&self) -> usize {
         self.rope.len_bytes()
+    }
+
+    /// Cambia a ogni modifica del testo. Due documenti non hanno mai la stessa.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn is_empty(&self) -> bool {
@@ -808,7 +823,7 @@ impl Document {
     }
 
     fn splice(&mut self, range: Range<usize>, text: &str) {
-        self.forget_syntax(range.start);
+        self.will_change(range.start);
         let start = self.rope.byte_to_char(range.start);
         let end = self.rope.byte_to_char(range.end);
         self.rope.remove(start..end);

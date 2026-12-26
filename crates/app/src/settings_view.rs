@@ -9,7 +9,9 @@ use gpui::{
 };
 
 use crate::{
-    commands, icons,
+    commands,
+    external_plugins::Candidate,
+    icons,
     settings::{ImportTarget, Preferences, Settings},
     theme::{self, Colors, Theme},
     widgets::{button, checkbox, icon_button, popup},
@@ -42,7 +44,7 @@ enum Kind {
     Count(fn(&mut Preferences) -> &mut usize),
 }
 
-const OPTIONS: [PreferenceOption; 12] = [
+const OPTIONS: [PreferenceOption; 13] = [
     PreferenceOption {
         section: Section::General,
         id: "ui-font-size",
@@ -86,6 +88,14 @@ const OPTIONS: [PreferenceOption; 12] = [
             step: 0.5,
             unit: " s",
         },
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "format-on-save",
+        title: "Formatta al salvataggio",
+        detail: "Solo quando salvi tu, non con il salvataggio automatico. Può eseguire il \
+                 formattatore che sta nel progetto",
+        kind: Kind::Toggle(|preferences| &mut preferences.format_on_save),
     },
     PreferenceOption {
         section: Section::General,
@@ -154,8 +164,10 @@ pub struct SettingsView {
     /// Comando in attesa dei nuovi tasti. Finché la sottoscrizione vive, i tasti
     /// arrivano qui invece di eseguire comandi.
     recording: Option<(String, Subscription)>,
+    /// Un plugin esterno che aspetta il consenso dell'utente.
+    pub candidate: Option<Candidate>,
     /// Esito dell'ultima operazione; `true` se è un errore.
-    message: Option<(SharedString, bool)>,
+    pub message: Option<(SharedString, bool)>,
 }
 
 impl EventEmitter<SettingsClosed> for SettingsView {}
@@ -168,11 +180,12 @@ impl SettingsView {
             focus: cx.focus_handle(),
             section: Section::General,
             recording: None,
+            candidate: None,
             message,
         }
     }
 
-    fn report(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+    pub fn report(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
         self.message = Some(match result {
             Ok(text) => (text.into(), false),
             Err(text) => (text.into(), true),
@@ -417,7 +430,10 @@ impl SettingsView {
             )
     }
 
-    fn plugins(&self, colors: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn plugins(&self, colors: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(candidate) = &self.candidate {
+            return self.consent(candidate, colors, cx);
+        }
         let settings = cx.global::<Settings>();
         let mut rows = Vec::new();
         for (index, (id, name)) in settings.plugins.clone().into_iter().enumerate() {
@@ -445,9 +461,11 @@ impl SettingsView {
             .size_full()
             .overflow_y_scroll()
             .children(rows)
+            .child(self.external_plugins(colors, cx))
+            .into_any_element()
     }
 
-    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {
+    pub fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {
         self.message = None;
         if let Err(error) = cx.global_mut::<Settings>().change(change) {
             self.message = Some((error.into(), true));
@@ -687,7 +705,7 @@ impl Render for SettingsView {
         let content = match self.section {
             Section::General => self.general(colors, cx).into_any_element(),
             Section::Editor => self.editor(colors, cx).into_any_element(),
-            Section::Plugins => self.plugins(colors, cx).into_any_element(),
+            Section::Plugins => self.plugins(colors, cx),
             Section::Themes => self.themes(colors, cx).into_any_element(),
             Section::Keybindings => self.keybindings(colors, cx).into_any_element(),
         };

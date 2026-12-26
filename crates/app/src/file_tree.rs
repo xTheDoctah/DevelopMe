@@ -195,6 +195,14 @@ fn read_directory(
 pub fn project_files(root: &Path) -> Vec<PathBuf> {
     /// Oltre questo numero la ricerca diventerebbe lenta.
     const LIMIT: usize = 50_000;
+    let files = walk(root).take(LIMIT);
+    files
+        .filter_map(|path| Some(path.strip_prefix(root).ok()?.to_owned()))
+        .collect()
+}
+
+/// I file di una cartella, uno alla volta, esclusi quelli ignorati da git.
+pub fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
     ignore::WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
@@ -203,9 +211,7 @@ pub fn project_files(root: &Path) -> Vec<PathBuf> {
         .build()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_owned()))
-        .take(LIMIT)
-        .collect()
+        .map(ignore::DirEntry::into_path)
 }
 
 impl Render for FileTree {

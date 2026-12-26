@@ -1,0 +1,11 @@
+[package]
+name = "developme-plugin-never-lost-again"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+developme-plugin-sdk.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

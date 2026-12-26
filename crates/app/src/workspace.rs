@@ -25,23 +25,25 @@ use crate::{
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
     context_menu::ContextMenu,
     detect,
-    docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, TERMINAL, Tool, hint},
+    docks::{Layout, PROJECT, RUN, SEARCH, STATUS_HEIGHT, TERMINAL, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
-    frame,
+    find_bar::FindBar,
+    formatter, frame,
     icons::{self, icon},
     local_history::LocalHistory,
     menu_bar,
     merge_view::MergeView,
     new_project::NewProject as NewProjectView,
     palette::{Palette, PaletteEvent, PaletteItem},
-    panel_view::{PanelView, PanelViewEvent},
+    panel_view::PanelView,
     process::{self, Conversation, LineEvent},
     project::{self, ProjectFile},
     run::{self, RunConfiguration},
     run_settings::{RunSettings, RunSettingsEvent},
     sdk::Sdks,
     sdk_actions::{INSTALLED, Installing},
+    search_panel::SearchPanel,
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
     terminal_panel::TerminalPanel,
@@ -88,6 +90,11 @@ pub struct Workspace {
     pub merge: Option<(Entity<MergeView>, Subscription)>,
     pub console: Entity<ConsoleView>,
     _console_finished: Subscription,
+    /// La barra di ricerca sopra l'editor.
+    pub find: FindBar,
+    /// La ricerca in tutto il progetto.
+    pub search: Entity<SearchPanel>,
+    _search_events: Subscription,
     pub terminals: Entity<TerminalPanel>,
     _terminal_events: Subscription,
     /// Le configurazioni salvate, poi quelle riconosciute dal progetto.
@@ -96,14 +103,16 @@ pub struct Workspace {
     /// Il nome scritto in `.devme`.
     project_name: Option<String>,
     pub sdks: Sdks,
+    /// Le cartelle in cui cercare i formattatori.
+    pub formatters: Vec<PathBuf>,
     pub installing: Option<Installing>,
     pub plugins: PluginHost,
     /// I programmi con cui dialogano i plugin, per plugin e `callback`.
-    conversations: BTreeMap<(String, String), (Conversation, Task<()>)>,
+    pub conversations: BTreeMap<(String, String), (Conversation, Task<()>)>,
     pub history: LocalHistory,
     /// Testi fissi nella barra di stato, per plugin.
     pub plugin_status: BTreeMap<String, String>,
-    file_marks: BTreeMap<String, Vec<FileMark>>,
+    pub file_marks: BTreeMap<String, Vec<FileMark>>,
     message: Option<Message>,
     /// Riparte a ogni modifica.
     autosave_timer: Option<Task<()>>,
@@ -170,31 +179,16 @@ impl Workspace {
             panel: None,
         }];
         for (manifest, panel) in plugins.panels() {
-            let view = cx.new(PanelView::new);
-            let (plugin, id) = (manifest.id.clone(), panel.id.clone());
-            let subscription = cx.subscribe_in(&view, window, {
-                move |this: &mut Self, _, event: &PanelViewEvent, window, cx| match event {
-                    PanelViewEvent::Plugin(event) => {
-                        this.panel_event(&plugin, &id, event.clone(), window, cx)
-                    }
-                    PanelViewEvent::Leave => this.close_overlays(window, cx),
-                    PanelViewEvent::Menu(path, position) => {
-                        this.tree_menu(path, path.is_dir(), *position, cx)
-                    }
-                }
-            });
-            tools.push(Tool {
-                id: format!("{}.{}", manifest.id, panel.id),
-                title: panel.title.clone(),
-                icon: match panel.icon.as_str() {
-                    "" => icons::PLUGIN.into(),
-                    icon => icon.into(),
-                },
-                side: panel.side,
-                panel: Some((view, subscription)),
-            });
+            tools.push(Self::plugin_tool(manifest, panel, window, cx));
         }
 
+        tools.push(Tool {
+            id: SEARCH.into(),
+            title: "Cerca".into(),
+            icon: icons::SEARCH.into(),
+            side: DockSide::Bottom,
+            panel: None,
+        });
         tools.push(Tool {
             id: RUN.into(),
             title: "Esecuzione".into(),
@@ -211,6 +205,8 @@ impl Workspace {
         });
         let terminals = cx.new(TerminalPanel::new);
         let terminal_events = cx.subscribe_in(&terminals, window, Self::terminal_event);
+        let search = cx.new(SearchPanel::new);
+        let search_events = cx.subscribe_in(&search, window, Self::search_event);
         let console = cx.new(ConsoleView::new);
         let console_finished = cx.subscribe_in(&console, window, Self::console_finished);
         let session = cx.global::<Settings>().session();
@@ -233,12 +229,16 @@ impl Workspace {
             merge: None,
             console,
             _console_finished: console_finished,
+            find: FindBar::new(window, cx),
+            search,
+            _search_events: search_events,
             terminals,
             _terminal_events: terminal_events,
             configurations: Vec::new(),
             selected_run: session.selected_run,
             project_name: None,
             sdks: Sdks::system(),
+            formatters: formatter::system_folders(),
             installing: None,
             plugins,
             conversations: BTreeMap::new(),
@@ -337,6 +337,10 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn shows_error(&self) -> bool {
+        (self.message.as_ref()).is_some_and(|message| message.is_error)
+    }
+
     // --- Schede ---
 
     fn add_tab(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,6 +350,7 @@ impl Workspace {
                 this.schedule_suggestion(window, cx);
             }
             this.update_title(window, cx);
+            this.update_find(window, cx);
             if is_modified(&editor, cx) {
                 this.schedule_autosave(window, cx);
             }
@@ -368,6 +373,7 @@ impl Workspace {
     /// La scheda attiva mostra un altro documento, o lo stesso con un altro percorso.
     pub fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_title(window, cx);
+        self.update_find(window, cx);
         let path = self.editor().read(cx).document.path().map(Path::to_owned);
         completion::remember_words(&self.editor().clone(), cx);
         if let Some((tree, _)) = &self.tree {
@@ -665,7 +671,7 @@ impl Workspace {
 
     /// Salva ogni file modificato. Per i documenti senza percorso apre la finestra di
     /// dialogo solo se sono nella scheda attiva.
-    fn save_all(&mut self, _: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.tabs.iter().map(|tab| tab.editor.clone()).collect();
         let mut failures = Vec::new();
         for editor in editors {
@@ -970,8 +976,13 @@ impl Workspace {
     }
 
     /// Scelta della configurazione, avvio e arresto, nella barra in alto.
-    fn run_controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn run_controls(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         self.tree.as_ref()?;
+        let narrow = menu_bar::is_narrow(window);
         let colors = theme::colors(cx);
         let running = self.console.read(cx).is_running();
         let current_file = self.runs_current_file()
@@ -988,7 +999,10 @@ impl Workspace {
         Some(
             div()
                 .flex()
-                .flex_none()
+                // Se manca spazio si accorcia il nome, non i pulsanti.
+                .min_w(px(32.
+                    + if running { 34. } else { 0. }
+                    + if narrow { 34. } else { 68. }))
                 .items_center()
                 .gap_1()
                 .child(
@@ -999,6 +1013,7 @@ impl Workspace {
                         .items_center()
                         .gap_1()
                         .h(px(30.))
+                        .min_w_0()
                         .max_w(px(220.))
                         .px_2()
                         .rounded(px(6.))
@@ -1034,13 +1049,15 @@ impl Workspace {
                             })),
                     )
                 })
-                .child(
-                    button("run-edit", icons::EDIT, colors.muted)
-                        .tooltip(hint("Modifica configurazioni".into()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_configurations(&EditRunConfigurations, window, cx)
-                        })),
-                ),
+                .when(!narrow, |controls| {
+                    controls.child(
+                        button("run-edit", icons::EDIT, colors.muted)
+                            .tooltip(hint("Modifica configurazioni".into()))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.edit_configurations(&EditRunConfigurations, window, cx)
+                            })),
+                    )
+                }),
         )
     }
 
@@ -1075,6 +1092,7 @@ impl Workspace {
             .id("project")
             .flex()
             .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap_2()
             .h(px(30.))
@@ -1240,7 +1258,7 @@ impl Workspace {
         }));
     }
 
-    fn snapshot(&self, editor: &Entity<Editor>, cx: &App) -> DocumentSnapshot {
+    pub fn snapshot(&self, editor: &Entity<Editor>, cx: &App) -> DocumentSnapshot {
         let document = &editor.read(cx).document;
         DocumentSnapshot {
             path: document.path().map(Path::to_owned),
@@ -1315,7 +1333,7 @@ impl Workspace {
         self.apply(&action.plugin, response, &editor, window, cx);
     }
 
-    fn apply(
+    pub fn apply(
         &mut self,
         plugin: &str,
         response: Result<Vec<PluginAction>, String>,
@@ -1424,6 +1442,17 @@ impl Workspace {
                     };
                     self.respond_later(plugin, callback, Response::Process(output), window, cx);
                 }
+                PluginAction::Assign {
+                    assistant,
+                    text,
+                    callback,
+                } => {
+                    let plugin = plugin.to_owned();
+                    // Dopo: ora i plugin possono essere fuori da `self`.
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.assign(&plugin, &assistant, &text, &callback, window, cx)
+                    })
+                }
                 PluginAction::Suggest(text) => {
                     let current = (editor.entity_id(), editor.read(cx).revision);
                     if self.suggesting == Some(current) {
@@ -1490,7 +1519,7 @@ impl Workspace {
         tool.panel.as_ref().map(|(view, _)| view.clone())
     }
 
-    fn panel_event(
+    pub fn panel_event(
         &mut self,
         plugin: &str,
         panel: &str,
@@ -1513,7 +1542,7 @@ impl Workspace {
         self.apply(plugin, response, &editor, window, cx);
     }
 
-    fn update_marks(&self, cx: &mut Context<Self>) {
+    pub fn update_marks(&self, cx: &mut Context<Self>) {
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| {
                 tree.set_marks(self.file_marks.values().flatten(), cx)
@@ -1650,10 +1679,40 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Il plugin può essere stato tolto mentre un suo programma lavorava.
+        if !self.plugins.contains(plugin) {
+            return;
+        }
         let editor = self.editor().clone();
         let snapshot = self.snapshot(&editor, cx);
         let response = self.plugins.respond(plugin, callback, response, &snapshot);
         self.apply(plugin, response, &editor, window, cx);
+    }
+
+    /// Passa un compito da un plugin a un assistente e dice al primo com'è andata.
+    fn assign(
+        &mut self,
+        plugin: &str,
+        assistant: &str,
+        text: &str,
+        callback: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Come per i messaggi: l'assistente deve trovare i file come si vedono nell'editor.
+        self.save_quietly(window, cx);
+        let editor = self.editor().clone();
+        let snapshot = self.snapshot(&editor, cx);
+        let accepted = self.plugins.assign(assistant, text, &snapshot);
+        let output = ProcessOutput {
+            success: accepted.is_ok(),
+            stderr: accepted.as_ref().err().cloned().unwrap_or_default(),
+            ..ProcessOutput::default()
+        };
+        if accepted.is_ok() {
+            self.apply(assistant, accepted, &editor, window, cx);
+        }
+        self.respond(plugin, callback, Response::Process(output), window, cx);
     }
 
     fn ask_text(
@@ -1868,6 +1927,10 @@ impl Workspace {
             cx.subscribe_in(&view, window, |this, _, _: &SettingsClosed, window, cx| {
                 this.close_overlays(window, cx);
             });
+        let external = cx.subscribe_in(&view, window, |this, _, changed, window, cx| {
+            this.external_changed(changed, window, cx);
+        });
+        let subscription = Subscription::join(subscription, external);
         self.settings = Some((view, subscription));
     }
 
@@ -2041,19 +2104,21 @@ impl Workspace {
             .border_b_1()
             .border_color(colors.border)
             .when(!cfg!(target_os = "macos"), |bar| {
-                bar.child(self.menu_titles(cx))
+                bar.child(self.menu_titles(window, cx))
             })
             .child(self.project_button(cx))
             .child(match framed {
                 true => frame::drag_area().into_any_element(),
                 false => div().flex_1().into_any_element(),
             })
-            .children(self.run_controls(cx))
-            .child(
-                action("search", icons::SEARCH, "Cerca file e azioni").on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(SearchEverywhere), cx)
-                }),
-            )
+            .children(self.run_controls(window, cx))
+            .when(!menu_bar::is_narrow(window), |bar| {
+                bar.child(
+                    action("search", icons::SEARCH, "Cerca file e azioni").on_click(
+                        |_, window, cx| window.dispatch_action(Box::new(SearchEverywhere), cx),
+                    ),
+                )
+            })
             .child(
                 action("settings", icons::SETTINGS, "Impostazioni")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
@@ -2179,12 +2244,12 @@ impl Render for Workspace {
                 this.emit(Event::ProjectChanged, &this.editor().clone(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
-                this.save(this.editor().clone(), false, window, cx).detach();
+                this.save_by_hand(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
-                this.save(this.editor().clone(), true, window, cx).detach();
+                this.save_by_hand(true, window, cx);
             }))
-            .on_action(cx.listener(Self::save_all))
+            .on_action(cx.listener(Self::save_all_by_hand))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tabs(vec![this.editor().clone()], window, cx)
             }))
@@ -2233,6 +2298,13 @@ impl Render for Workspace {
                     this.run_selected(&RunSelected, window, cx)
                 }),
             )
+            .on_action(cx.listener(Self::format))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::replace))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::search_in_project))
+            .on_action(cx.listener(Self::replace_in_project))
             .on_action(cx.listener(Self::search_everywhere))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::open_settings))
@@ -2270,7 +2342,9 @@ impl Render for Workspace {
                                             .flex_col()
                                             .flex_1()
                                             .min_w_0()
+                                            .on_key_down(cx.listener(Self::find_key_down))
                                             .child(self.tab_bar(cx))
+                                            .children(self.find_bar(cx))
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -2288,7 +2362,7 @@ impl Render for Workspace {
             .when(self.shows_status_bar(cx), |root| {
                 root.child(self.status_bar(cx))
             })
-            .children(self.menu_dropdown(cx))
+            .children(self.menu_dropdown(window, cx))
             .children(self.compare.as_ref().map(|(view, _)| view.clone()))
             .children(self.merge.as_ref().map(|(view, _)| view.clone()))
             .children(self.new_project.as_ref().map(|(view, _)| view.clone()))

@@ -21,6 +21,7 @@ impl Plugin for Fake {
             id: self.id.into(),
             name: self.id.to_uppercase(),
             version: "1.0.0".into(),
+            menu: false,
             panels: Vec::new(),
             commands: self
                 .commands

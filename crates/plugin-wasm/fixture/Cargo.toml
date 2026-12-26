@@ -1,0 +1,18 @@
+# Un plugin esterno per i test: usa tutti i metodi e, a comando, si comporta male.
+[package]
+name = "developme-plugin-fixture"
+version = "1.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+# La stessa cosa, un po' più nuova e con un permesso in più.
+updated = []
+
+[dependencies]
+developme-plugin-sdk.workspace = true

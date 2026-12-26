@@ -169,3 +169,23 @@ fn a_configured_project_must_be_trusted() {
         assert!(process.arguments.contains(&"--strict-mcp-config".into()));
     }
 }
+
+#[test]
+fn tasks_are_refused_while_working() {
+    let (folder, mut claude) = started();
+    let document = DocumentSnapshot {
+        path: Some(folder.path().join("a.rs")),
+        text: "vecchio\n".into(),
+        selection: 0..0,
+        project: claude.project.clone(),
+        unsaved_files: 0,
+    };
+    assert!(claude.on_task("Fai", &document).is_err());
+    assert!(claude.entries.is_empty());
+    claude.busy = false;
+    let actions = claude.on_task("Fai", &document).unwrap();
+    // Il file aperto non c'entra.
+    assert_eq!(written(&actions)[0]["message"]["content"], "Fai");
+    assert!(actions.contains(&Action::ShowPanel(PANEL.into())));
+    assert!(claude.busy);
+}

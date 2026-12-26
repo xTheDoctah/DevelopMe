@@ -59,15 +59,86 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Impostazioni | ctrl+alt+S | cmd+, |
 | Cerca file e azioni | shift shift | shift shift |
 | Trova azione | ctrl+shift+A | cmd+shift+A |
+| Trova nel file | ctrl+F | cmd+F |
+| Occorrenza successiva, precedente | F3, shift+F3 | cmd+G, cmd+shift+G |
+| Sostituisci nel file | ctrl+R | cmd+R |
+| Trova nel progetto | ctrl+shift+F | cmd+shift+F |
+| Sostituisci nel progetto | ctrl+shift+R | cmd+shift+R |
+| Pannello Cerca | alt+3 | cmd+3 |
 | Mostra o nascondi progetto | alt+1 | cmd+1 |
 | Suggerimenti | ctrl+Spazio | ctrl+Spazio |
 | Terminale | alt+F12 | alt+F12 |
+| Cose da fare | alt+5 | cmd+5 |
 | Assistente Claude, modello locale | alt+6, alt+7 | cmd+6, cmd+7 |
 | Annulla, ripeti | ctrl+Z, ctrl+shift+Z | cmd+Z, cmd+shift+Z |
 | Duplica riga | ctrl+D | cmd+D |
 | Elimina riga | ctrl+Y | cmd+backspace |
 | Sposta riga | alt+shift+↑, alt+shift+↓ | uguale |
 | Nuova riga sotto | shift+Invio | uguale |
+| Formatta il file | ctrl+alt+L | cmd+alt+L |
+
+## Cerca e sostituisci
+
+Nel file (ctrl+F) o in tutto il progetto (ctrl+shift+F) si parte dal testo selezionato, se sta su una
+riga. Nella barra Invio e shift+Invio vanno avanti e indietro, Esc chiude. Nel pannello le frecce
+scelgono un risultato e Invio lo apre. Gli interruttori si combinano:
+
+| | Significato |
+|---|---|
+| `Aa` | Distingue maiuscole e minuscole |
+| `W` | Solo parole intere |
+| `.*` | Espressione regolare, con la sintassi del crate [regex](https://docs.rs/regex/latest/regex/#syntax): `^` e `$` valgono per ogni riga. Le corrispondenze vuote, come quelle di `^` da solo, si ignorano |
+| `≈` | Approssimata. Non si combina con `.*` |
+
+La ricerca approssimata ignora gli accenti e ammette errori secondo la lunghezza di ciò che cerchi:
+nessuno fino a 3 caratteri, uno da 4 a 7, due da 8 in su. È un errore una lettera in più, in meno,
+diversa, oppure due vicine scambiate; con `Aa`, anche una maiuscola sbagliata. Se ci sono errori, il testo
+trovato deve cominciare e finire con una parola o una parte di un nome (`calcola|Totale`,
+`calcola|_|totale`); senza errori può stare ovunque. Non attraversa le righe.
+
+La ricerca nel progetto salta i file ignorati da git, quelli che non sono testo UTF-8 e quelli oltre i
+2 MB, e mostra i primi 5000 risultati, avvisando se ce ne sono altri. Dei file aperti e non salvati
+guarda il testo nell'editor. Se poi i file cambiano, Invio cerca di nuovo, purché nessun risultato sia scelto.
+
+Per sostituire, ctrl+R o ctrl+shift+R. Con `.*` valgono `$1`, `${nome}` e `$$`; altrimenti il testo è
+letterale. "Sostituisci tutto" nel file si annulla in un passo. Nel progetto si sostituisce una
+occorrenza, un file o tutto: in questo caso l'editor conta prima ogni occorrenza, anche oltre quelle
+mostrate, e chiede conferma; con `≈` elenca i testi diversi che cambierebbero. I file aperti cambiano
+nell'editor, dove si può annullare; gli altri sul disco, dopo averne messo una copia nella cronologia
+locale. Un file cambiato nel frattempo si salta, e l'editor lo dice.
+
+## Formattazione
+
+"Formatta il file" (ctrl+alt+L), anche nel menu Modifica e nel clic destro, usa il formattatore già
+installato, con la configurazione del progetto:
+
+| File | Programma | Solo la selezione |
+|---|---|---|
+| Rust | `rustfmt`, con l'edizione di `Cargo.toml` | no |
+| JavaScript, TypeScript, JSON | `prettier` | sì |
+| HTML, Vue, CSS, SCSS, Less, YAML, Markdown | `prettier` | no |
+| Python | `ruff` o `black`: quello configurato nel progetto, altrimenti il primo installato | sì |
+| Go | `gofmt` | no |
+| C, C++ | `clang-format` | sì |
+| Java | `google-java-format` | sì |
+| Shell (`.sh`, `.bash`) | `shfmt` | no |
+
+Con una selezione formatta le istruzioni o le righe che la contengono; dove non si può, lo dice e non
+cambia nulla. Senza Prettier i file `.json` li rientra l'editor, che lascia com'erano ordine delle
+chiavi, numeri e testi.
+
+Prettier, `ruff` e `black` si cercano prima nel progetto (`node_modules/.bin`, `.venv`, `venv`), poi nel
+sistema. Fucina non scarica nulla: se il programma manca, dice quale serve. Prettier usa la versione di
+Node del progetto.
+
+Il programma riceve il testo dell'editor, anche se non è salvato, e il file sul disco non cambia finché
+non salvi. Il risultato si annulla in un passo. Se il programma dà un errore, non finisce in 10 secondi
+o intanto scrivi, il testo resta com'è.
+
+In Impostazioni, Generale si può attivare **Formatta al salvataggio**. È spento perché può eseguire
+programmi contenuti nel progetto. Vale quando salvi tu, non per il salvataggio automatico né per quello
+proposto alla chiusura. Se la formattazione non riesce entro 5 secondi, il file si salva com'è e l'editor
+dice perché.
 
 ## Salvataggio automatico
 
@@ -79,7 +150,7 @@ da Impostazioni, Generale.
 ## Git
 
 È un plugin incluso e usa il comando `git` installato, con la tua configurazione. I comandi
-sono nel menu Plugin. La barra di stato mostra ramo e modifiche, l'albero colora i file cambiati.
+sono nel menu Git. La barra di stato mostra ramo e modifiche, l'albero colora i file cambiati.
 
 | Azione | Linux e Windows | macOS |
 |---|---|---|
@@ -194,7 +265,11 @@ nei programmi che usano il mouse. Uscendo dal terminale l'editor rilegge i file 
 
 Il pannello Docker (alt+8, cmd+8 su macOS) elenca container e immagini; un clic propone cosa
 farne. Se il progetto ha un file Compose compaiono i pulsanti per avviarlo e fermarlo. Usa il
-comando `docker` installato e, finché non apri il pannello, non esegue nulla.
+comando `docker` installato e, finché non apri il pannello, non esegue nulla. I comandi sono anche
+nel menu Docker.
+
+I menu Git e Docker ci sono solo se il plugin è attivo. Nella finestra stretta, quelli che non ci
+stanno si aprono da ».
 
 ## Assistente
 
@@ -213,6 +288,22 @@ L'indirizzo di Ollama viene da `OLLAMA_HOST`. Se avviando Fucina dal menu la var
 scrive in `settings.json`:
 
     "plugin_settings": { "local-model": { "ollama": "127.0.0.1:11435" } }
+
+## Cose da fare
+
+Il plugin NeverLostAgain (alt+5, cmd+5 su macOS) mostra le voci di `TODO.md`, nella cartella del
+progetto. In alto c'è il riepilogo: percentuale completata, voci fatte, in corso e da fare. Lo stesso
+conto compare nella barra di stato.
+
+- **Genera con l'AI** fa scrivere il file all'assistente, a partire dal progetto e da ciò che scrivi
+  nel campo. Se il file c'è già, lo aggiorna.
+- **Un clic su una voce** la affida all'assistente, con le righe rientrate sotto di lei, e la segna in
+  corso. Su una voce già fatta chiede prima conferma.
+- **Affida a** sceglie tra Claude e il modello locale. Lavorano su una voce alla volta.
+
+Lo stato sta nel file: `- [ ]` da fare, `- [~]` in corso, `- [x]` fatta. È l'assistente a segnare le voci
+finite; una che resta in corso si riprende con un altro clic. Il riepilogo si aggiorna quando
+l'assistente finisce di rispondere, quando salvi il file o torni alla finestra.
 
 ## Completamento
 
@@ -237,6 +328,35 @@ Oltre i 10 MB il testo resta di un solo colore.
 Da File, Impostazioni si regolano interfaccia, editor, font, salvataggio, temi, scorciatoie e
 plugin attivi. Tutto è in `settings.json`, che si apre da Generale e si applica appena salvato.
 
+## Plugin esterni
+
+Oltre ai plugin inclusi se ne possono installare altri, senza ricompilare Fucina. Un plugin esterno è
+un solo file `.wasm`, uguale su Linux, Windows e macOS. Da Impostazioni, Plugin:
+
+- **Installa da file…** mostra nome, versione e permessi, e installa solo se accetti. Un file con
+  l'identificatore di un plugin già installato lo aggiorna; i permessi in più sono segnati come nuovi.
+- La casella attiva e disattiva, **Rimuovi** cancella il plugin e ciò che aveva memorizzato.
+
+Tutto vale subito, senza riavviare. Per i plugin inclusi la casella vale invece dal prossimo avvio.
+
+Un plugin esterno è scritto da terzi e gira isolato: non può usare file, rete, programmi o variabili
+d'ambiente. Riceve sempre il testo del documento aperto e può mostrare messaggi e pannelli. Il resto
+lo chiede all'editor, che lo rifiuta se il permesso non è tra quelli accettati:
+
+| Permesso | Cosa consente |
+|---|---|
+| Leggere i file del progetto | Tutti, anche quelli nascosti come `.env`; non quelli fuori |
+| Modificare il documento aperto | Anche mentre si salva, e anche se sta fuori dal progetto |
+| Scrivere i file del progetto | Crearli e sostituirli, tranne quelli nascosti come `.git`, che possono far eseguire programmi |
+| Affidare compiti agli assistenti | Scrivere a Claude o al modello locale al posto tuo |
+| Eseguire programmi | **Qualsiasi cosa**: un programma non ha nessuno di questi limiti |
+
+I file stanno in `plugins`, nella cartella di configurazione. Il consenso vale per il file che hai
+accettato: se cambia, o se ne metti uno a mano, non parte finché non lo controlli e lo accetti dalle
+Impostazioni. Un plugin che va in errore, non risponde entro due secondi o supera 128 MB di memoria si
+ferma e l'editor continua; si riattiva dalla casella. Oltre i 4 MB il documento non viene passato ai
+plugin esterni.
+
 ## Temi
 
 File → Impostazioni → Temi → Carica tema da file. Un tema è un file JSON come
@@ -255,10 +375,13 @@ configurazione del sistema (`~/.config` su Linux).
 |---|---|
 | `crates/core` | Testo, cursore, annulla, file. Nessuna dipendenza dalla UI |
 | `crates/plugin-api` | Contratto dei plugin e `PluginHost` |
+| `crates/plugin-sdk` | Ciò che serve a scrivere un plugin, incluso o esterno |
+| `crates/plugin-wasm` | Esegue i plugin esterni e ne controlla le azioni |
 | `crates/plugins/claude` | Conversazione con Claude Code |
 | `crates/plugins/docker` | Container, immagini e Compose |
 | `crates/plugins/git` | Integrazione con git |
 | `crates/plugins/local-model` | Agente con Ollama e LM Studio, completamento con Ollama |
+| `crates/plugins/never-lost-again` | Cose da fare di `TODO.md`, affidate agli assistenti |
 | `crates/plugins/text-tools` | Plugin di esempio |
 | `crates/app` | Finestra, progetto, schede, menu, impostazioni |
 
@@ -267,8 +390,8 @@ configurazione del sistema (`~/.config` su Linux).
 Un plugin implementa il trait `Plugin`. Riceve una copia del documento e restituisce
 azioni; l'editor le controlla e le applica come un solo passo di annullamento.
 
-- `manifest` dichiara nome e comandi, che compaiono da soli nella palette,
-  nel menu Plugin e tra le scorciatoie.
+- `manifest` dichiara nome e comandi, che compaiono da soli nella palette
+  e tra le scorciatoie. Con `menu: true` il plugin ha anche un menu nella barra, con il suo nome.
 - `run_command` esegue un comando.
 - `on_event` reagisce a apertura, salvataggio imminente e salvataggio avvenuto.
 - `panels` nel manifest e `Action::SetPanel` aggiungono pannelli con righe, caselle, un campo
@@ -277,12 +400,36 @@ azioni; l'editor le controlla e le applica come un solo passo di annullamento.
   background, un testo o una scelta dell'utente.
 - `PanelContent::chat` mostra una conversazione. `Action::StartProcess` avvia un programma con cui
   dialogare una riga alla volta.
+- `PanelContent::summary` mostra un riepilogo con numeri e barra sopra le righe.
+- `Action::Assign` affida un compito a un altro plugin, che lo riceve in `on_task` e può rifiutarlo.
 - `on_typing`, se `wants_typing`, propone un testo con `Action::Suggest` quando l'utente smette di
   scrivere.
 - `Action::Remember` conserva un valore, che `restore` ridà all'avvio.
 
-Parti da `crates/plugins/text-tools` e registra il plugin in `plugins()`, dentro
+Per un plugin incluso parti da `crates/plugins/text-tools` e registralo in `plugins()`, dentro
 `crates/app/src/main.rs`.
 
-Per ora i plugin si compilano insieme all'editor. I dati che scambiano sono già
-serializzabili, così un caricatore WASM potrà implementare lo stesso trait.
+### Un plugin esterno
+
+Il codice è lo stesso: dipende da `crates/plugin-sdk`, che contiene anche tutto `plugin-api`, e finisce
+con una riga che elenca i permessi. Senza un permesso, le azioni che lo richiedono vengono rifiutate.
+
+    export_plugin!(WordCount, [ReadProject]);
+
+I permessi sono `ReadProject`, `EditDocument`, `WriteProject`, `Assign` e `RunPrograms`; le azioni che
+coprono sono in `crates/plugin-api/src/external.rs`. L'esempio completo è in
+[`examples/plugins/conta-parole`](examples/plugins/conta-parole/src/lib.rs):
+
+    cargo build --release --target wasm32-unknown-unknown -p conta-parole
+
+Il file da installare è `target/wasm32-unknown-unknown/release/conta_parole.wasm`. Anche un plugin
+incluso che usa il crate SDK si può compilare così:
+
+    cargo rustc --release --lib --crate-type cdylib --target wasm32-unknown-unknown \
+        -p developme-plugin-never-lost-again
+
+Dentro un file `.wasm` `std::fs`, `std::process`, `std::net` e `std::time` non funzionano. I file del
+progetto si leggono con `read_file`, e `is_macos` dice quali tasti proporre. I percorsi usano sempre
+`/`. Una risposta con un'azione rifiutata si scarta tutta. L'identificatore e il nome non possono
+essere quelli di un plugin incluso, e una scorciatoia già presa si ignora. Il plugin va ricompilato
+quando cambia `API_VERSION`: se non corrisponde, Fucina lo dice e non lo carica.

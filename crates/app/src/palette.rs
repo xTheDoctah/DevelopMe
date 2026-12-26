@@ -28,7 +28,7 @@ pub enum PaletteEvent {
 
 pub struct Palette {
     focus: FocusHandle,
-    items: Vec<PaletteItem>,
+    pub items: Vec<PaletteItem>,
     query: String,
     selected: usize,
     placeholder: SharedString,

@@ -5,19 +5,21 @@ use developme_plugin_api::{
     API_VERSION, Action, Chat, ChatEntry, ChatKind, DockSide, DocumentSnapshot, Event, Manifest,
     MarkKind, Panel, PanelButton, PanelContent, PanelEvent, Plugin, Process, Response,
 };
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb};
+use gpui::{
+    Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb, size,
+};
 use tempfile::TempDir;
 
 use super::*;
 
 /// I plugin inclusi, tutti attivi.
-fn all_plugins() -> PluginHost {
+pub fn all_plugins() -> PluginHost {
     crate::plugins(&mut Settings::empty())
 }
 
 use crate::{commands::RunPluginCommand, run, theme::Theme};
 
-fn open<'a>(
+pub fn open<'a>(
     path: Option<&Path>,
     host: PluginHost,
     config: &TempDir,
@@ -32,11 +34,11 @@ fn open<'a>(
     cx.add_window_view(|window, cx| Workspace::new(path, host, window, cx))
 }
 
-fn temporary() -> TempDir {
+pub fn temporary() -> TempDir {
     tempfile::tempdir().unwrap()
 }
 
-fn text(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> String {
+pub fn text(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> String {
     workspace.read_with(cx, |workspace, cx| {
         workspace.editor().read(cx).document.text()
     })
@@ -47,7 +49,7 @@ fn tabs(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> usize {
 }
 
 /// Preme la scorciatoia attuale di un comando, qualunque sia il sistema.
-fn press(id: &str, cx: &mut VisualTestContext) {
+pub fn press(id: &str, cx: &mut VisualTestContext) {
     let keys = keys(id, cx).unwrap();
     cx.simulate_keystrokes(&keys);
 }
@@ -62,7 +64,7 @@ fn keys(id: &str, cx: &mut VisualTestContext) -> Option<String> {
     })
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("manca {selector}"));
@@ -503,7 +505,10 @@ fn panels_can_be_dragged_to_another_side(cx: &mut TestAppContext) {
 }
 
 /// I processi veri girano su altri thread: si aspetta finché la condizione è vera.
-fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+pub fn wait_until(
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
     for _ in 0..500 {
         cx.run_until_parked();
         if done(cx) {
@@ -683,25 +688,136 @@ fn top_menu_runs_commands_on_the_editor(cx: &mut TestAppContext) {
     assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
 }
 
+fn menu_titles(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| {
+        let menus = commands::menus(cx).into_iter();
+        menus.map(|(title, _)| title).collect()
+    })
+}
+
+#[gpui::test]
+fn only_git_and_docker_have_their_own_menu(cx: &mut TestAppContext) {
+    let config = temporary();
+    let (_, cx) = open(None, all_plugins(), &config, cx);
+    let expected = ["File", "Modifica", "Esegui", "Vista", "Git", "Docker"];
+    assert_eq!(menu_titles(cx), expected);
+    cx.update(|_, cx| {
+        for (title, items) in &commands::menus(cx)[4..] {
+            let prefix = format!("plugin.{}.", title.to_lowercase());
+            let mut ids = items.iter().map(|item| &item.unwrap().id);
+            assert!(ids.all(|id| id.starts_with(&prefix)), "{title}");
+            let all = commands::all(cx).iter();
+            let all = all.filter(|command| command.id.starts_with(&prefix));
+            assert_eq!(items.len(), all.count(), "{title}");
+        }
+    });
+}
+
+#[gpui::test]
+fn disabled_plugins_have_no_menu(cx: &mut TestAppContext) {
+    let config = temporary();
+    let json = r#"{"disabled_plugins": ["git", "docker"]}"#;
+    fs::write(config.path().join("settings.json"), json).unwrap();
+    let host = cx.update(|cx| crate::plugins(&mut Settings::load(config.path().to_owned(), cx)));
+    let (_, cx) = open(None, host, &config, cx);
+    assert_eq!(menu_titles(cx), ["File", "Modifica", "Esegui", "Vista"]);
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
-fn plugins_share_one_menu(cx: &mut TestAppContext) {
+fn plugin_menu_runs_its_commands(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let root = project.path();
+    git(root, &["init", "-q"]);
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    click("menu-Git", cx);
+    click("item-plugin.git.new-branch", cx);
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.open_menu.is_none() && workspace.prompt.is_some()
+    }));
+}
+
+#[gpui::test]
+fn commands_without_a_menu_stay_in_the_palette(cx: &mut TestAppContext) {
     let config = temporary();
     let (workspace, cx) = open(None, all_plugins(), &config, cx);
-    cx.update(|_, cx| {
+    let hidden: Vec<_> = cx.update(|_, cx| {
         let menus = commands::menus(cx);
-        let titles: Vec<_> = menus.iter().map(|(title, _)| title.as_str()).collect();
-        assert_eq!(titles, ["File", "Modifica", "Esegui", "Vista", "Plugin"]);
-        let lines = menus[4].1.iter().filter(|item| item.is_none()).count();
-        assert_eq!(lines, 4, "una linea tra un plugin e l'altro");
+        let shown: Vec<_> = menus
+            .iter()
+            .flat_map(|(_, items)| items)
+            .flatten()
+            .collect();
+        let commands = commands::all(cx).iter();
+        let commands = commands.filter(|command| command.id.starts_with("plugin."));
+        commands
+            .filter(|command| !shown.iter().any(|shown| shown.id == command.id))
+            .map(|command| (command.id.clone(), command.action.boxed_clone()))
+            .collect()
     });
-    cx.simulate_input("b");
-    cx.simulate_keystrokes("enter");
-    cx.simulate_input("a");
-    press("edit.select-all", cx);
-    click("menu-Plugin", cx);
-    click("item-plugin.text-tools.uppercase", cx);
-    assert_eq!(text(&workspace, cx), "B\nA");
+    for plugin in ["claude", "local-model", "never-lost-again", "text-tools"] {
+        let prefix = format!("plugin.{plugin}.");
+        assert!(
+            hidden.iter().any(|(id, _)| id.starts_with(&prefix)),
+            "{plugin}"
+        );
+    }
+    press("view.palette", cx);
+    workspace.read_with(cx, |workspace, cx| {
+        let palette = workspace.palette.as_ref().unwrap().0.read(cx);
+        for (id, action) in &hidden {
+            let mut items = palette.items.iter();
+            assert!(items.any(|item| item.action.partial_eq(&**action)), "{id}");
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn narrow_windows_collect_the_menus_that_do_not_fit(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let root = project.path();
+    git(root, &["init", "-q"]);
+    let (_, cx) = open(Some(root), all_plugins(), &config, cx);
+    assert!(cx.debug_bounds("menu-»").is_none());
+
+    // A metà strada i primi restano nella barra.
+    cx.simulate_resize(size(px(700.), px(500.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-File").is_some());
+    assert!(cx.debug_bounds("menu-Docker").is_none());
+
+    let window = size(px(360.), px(240.));
+    cx.simulate_resize(window);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-Git").is_none());
+    for id in ["menu-»", "run-choose", "run-start", "settings"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(bounds.right() <= window.width, "{id}: {bounds:?}");
+    }
+    assert!(cx.debug_bounds("run-edit").is_none() && cx.debug_bounds("search").is_none());
+    let run = cx.debug_bounds("run-choose").unwrap();
+    assert!(cx.debug_bounds("project").unwrap().right() <= run.left());
+    click("menu-»", cx);
+    let menu = cx.debug_bounds("menu-dropdown").unwrap();
+    assert!(menu.right() <= window.width && menu.bottom() <= window.height);
+    // Le voci di Git sono più in basso: si scorre.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let item = cx.debug_bounds("item-plugin.docker.refresh").unwrap();
+    assert!(menu.contains(&item.center()), "{item:?} in {menu:?}");
+
+    // Un menu vicino al bordo destro non esce dalla finestra.
+    cx.simulate_keystrokes("escape");
+    let window = size(px(800.), px(500.));
+    cx.simulate_resize(window);
+    cx.run_until_parked();
+    click("menu-Docker", cx);
+    assert!(cx.debug_bounds("menu-dropdown").unwrap().right() <= window.width);
 }
 
 #[gpui::test]
@@ -835,6 +951,7 @@ impl Plugin for FinalNewline {
             id: "final-newline".into(),
             name: "A capo finale".into(),
             version: "1.0.0".into(),
+            menu: false,
             commands: Vec::new(),
             panels: Vec::new(),
         }
@@ -1325,6 +1442,7 @@ impl Plugin for Echo {
             id: "echo".into(),
             name: "Eco".into(),
             version: "1.0.0".into(),
+            menu: false,
             commands: Vec::new(),
             panels: vec![Panel {
                 id: "eco".into(),
@@ -1533,4 +1651,83 @@ fn terminal_runs_the_shell_in_the_project(cx: &mut TestAppContext) {
     assert!(!open(cx));
     cx.simulate_input("ciao");
     assert_eq!(text(&workspace, cx), "ciao");
+}
+
+/// Prende il posto di Claude: accetta un compito e lo ricorda.
+#[derive(Default)]
+struct Assistant {
+    /// Condivisi con il test, che li controlla.
+    tasks: Rc<RefCell<Vec<String>>>,
+}
+
+impl Plugin for Assistant {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            api_version: API_VERSION,
+            id: "claude".into(),
+            name: "Claude".into(),
+            version: "1.0.0".into(),
+            menu: false,
+            commands: Vec::new(),
+            panels: Vec::new(),
+        }
+    }
+
+    fn run_command(&mut self, _: &str, _: &DocumentSnapshot) -> Result<Vec<Action>, String> {
+        unreachable!()
+    }
+
+    fn on_task(&mut self, text: &str, _: &DocumentSnapshot) -> Result<Vec<Action>, String> {
+        if !self.tasks.borrow().is_empty() {
+            return Err("occupato".into());
+        }
+        self.tasks.borrow_mut().push(text.to_owned());
+        Ok(vec![Action::SetStatus(Some("al lavoro".into()))])
+    }
+}
+
+#[gpui::test]
+fn clicking_a_todo_assigns_it_to_the_assistant(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let path = project.path().join("TODO.md");
+    fs::write(&path, "- [x] Uno\n- [ ] Due\n- [ ] Tre\n").unwrap();
+    let mut host = PluginHost::default();
+    let assistant = Assistant::default();
+    let tasks = assistant.tasks.clone();
+    let todo = developme_plugin_never_lost_again::NeverLostAgain::default();
+    host.register(Box::new(todo)).unwrap();
+    host.register(Box::new(assistant)).unwrap();
+    let (workspace, cx) = open(Some(project.path()), host, &config, cx);
+    let status = |plugin: &str, cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.status_of(plugin).map(str::to_owned)
+        })
+    };
+    let todo = "never-lost-again";
+    click("tool-never-lost-again.todo", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("summary").is_some());
+    assert_eq!(status(todo, cx).as_deref(), Some("TODO 1/3"));
+
+    click("row-0:Due", cx);
+    cx.run_until_parked();
+    assert_eq!(tasks.borrow().len(), 1);
+    assert!(tasks.borrow()[0].contains("- [ ] Due"));
+    assert_eq!(status("claude", cx).as_deref(), Some("al lavoro"));
+    let marked = "- [x] Uno\n- [~] Due\n- [ ] Tre\n";
+    assert_eq!(fs::read_to_string(&path).unwrap(), marked);
+
+    // Un compito rifiutato non cambia il file.
+    click("row-0:Tre", cx);
+    cx.run_until_parked();
+    assert_eq!(tasks.borrow().len(), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), marked);
+
+    // L'assistente ha finito e l'ha segnato.
+    fs::write(&path, marked.replace('~', "x")).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.refresh_all(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(status(todo, cx).as_deref(), Some("TODO 2/3"));
 }

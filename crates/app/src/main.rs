@@ -12,7 +12,15 @@ mod diff;
 mod docks;
 mod editor;
 mod editor_element;
+mod external_plugins;
+#[cfg(test)]
+mod external_tests;
 mod file_tree;
+mod find_bar;
+mod format_actions;
+#[cfg(all(test, unix))]
+mod format_tests;
+mod formatter;
 mod frame;
 mod history_actions;
 mod icons;
@@ -22,13 +30,19 @@ mod merge_view;
 mod new_project;
 mod palette;
 mod panel_view;
+mod plugin_actions;
 mod process;
 mod project;
 mod project_actions;
+mod project_search;
 mod run;
 mod run_settings;
 mod sdk;
 mod sdk_actions;
+mod search_input;
+mod search_panel;
+#[cfg(test)]
+mod search_tests;
 mod settings;
 mod settings_view;
 mod shell;
@@ -50,6 +64,7 @@ use developme_plugin_claude::Claude;
 use developme_plugin_docker::Docker;
 use developme_plugin_git::Git;
 use developme_plugin_local_model::LocalModel;
+use developme_plugin_never_lost_again::NeverLostAgain;
 use developme_plugin_text_tools::TextTools;
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
@@ -64,8 +79,9 @@ fn main() {
             eprintln!("Font incluso non caricato: {error:#}");
         }
         let mut settings = Settings::load(settings::default_directory(), cx);
-        let plugins = plugins(&mut settings);
+        let mut plugins = plugins(&mut settings);
         cx.set_global(settings);
+        external_plugins::start(&mut plugins, cx);
         commands::init(&plugins, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -100,14 +116,15 @@ fn main() {
     });
 }
 
-/// I plugin inclusi. Un caricatore esterno (per esempio WASM) si aggancia qui.
+/// I plugin inclusi. Quelli installati dall'utente li aggiunge [`external_plugins::start`].
 fn plugins(settings: &mut Settings) -> PluginHost {
     let mut host = PluginHost::default();
-    let included: [Box<dyn Plugin>; 5] = [
+    let included: [Box<dyn Plugin>; 6] = [
         Box::new(Git::default()),
         Box::new(Docker::default()),
         Box::new(Claude::default()),
         Box::new(LocalModel::default()),
+        Box::new(NeverLostAgain::default()),
         Box::new(TextTools),
     ];
     for mut plugin in included {

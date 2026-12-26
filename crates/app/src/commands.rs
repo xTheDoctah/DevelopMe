@@ -52,6 +52,13 @@ actions!(
         PreviousTab,
         CommandPalette,
         SearchEverywhere,
+        Find,
+        FindNext,
+        FindPrevious,
+        Replace,
+        SearchInProject,
+        ReplaceInProject,
+        Format,
         OpenSettings,
         RunSelected,
         ChooseShell,
@@ -239,6 +246,8 @@ pub struct Command {
     pub id: String,
     pub title: String,
     pub group: String,
+    /// Il plugin che lo mostra nel suo menu.
+    menu: Option<String>,
     default_keys: Option<String>,
     context: Option<&'static str>,
     pub action: Box<dyn Action>,
@@ -265,6 +274,7 @@ fn builtin() -> Vec<Command> {
             id: id.into(),
             title: title.into(),
             group: group.into(),
+            menu: None,
             default_keys: if mac { mac_keys } else { keys }.map(str::to_owned),
             context: if group == "Modifica" { EDITOR } else { None },
             action,
@@ -494,6 +504,47 @@ fn builtin() -> Vec<Command> {
         Box::new(DeleteWordRight),
     );
 
+    add(
+        "edit.format",
+        "Formatta il file",
+        "Modifica",
+        Some("ctrl-alt-l"),
+        Some("cmd-alt-l"),
+        Box::new(Format),
+    );
+    add(
+        "edit.find",
+        "Trova…",
+        "Modifica",
+        Some("ctrl-f"),
+        Some("cmd-f"),
+        Box::new(Find),
+    );
+    add(
+        "edit.replace",
+        "Sostituisci…",
+        "Modifica",
+        Some("ctrl-r"),
+        Some("cmd-r"),
+        Box::new(Replace),
+    );
+    add(
+        "edit.find-next",
+        "Occorrenza successiva",
+        "Modifica",
+        Some("f3"),
+        Some("cmd-g"),
+        Box::new(FindNext),
+    );
+    add(
+        "edit.find-previous",
+        "Occorrenza precedente",
+        "Modifica",
+        Some("shift-f3"),
+        Some("cmd-shift-g"),
+        Box::new(FindPrevious),
+    );
+
     let (keys, mac_keys) = both("shift shift");
     add(
         "view.search-everywhere",
@@ -519,6 +570,32 @@ fn builtin() -> Vec<Command> {
         Some("cmd-1"),
         Box::new(ToggleTool {
             id: crate::docks::PROJECT.into(),
+        }),
+    );
+    add(
+        "search.project",
+        "Trova nel progetto…",
+        "Cerca",
+        Some("ctrl-shift-f"),
+        Some("cmd-shift-f"),
+        Box::new(SearchInProject),
+    );
+    add(
+        "search.replace",
+        "Sostituisci nel progetto…",
+        "Cerca",
+        Some("ctrl-shift-r"),
+        Some("cmd-shift-r"),
+        Box::new(ReplaceInProject),
+    );
+    add(
+        "view.search",
+        "Pannello Cerca",
+        "Vista",
+        Some("alt-3"),
+        Some("cmd-3"),
+        Box::new(ToggleTool {
+            id: crate::docks::SEARCH.into(),
         }),
     );
     add(
@@ -698,6 +775,7 @@ pub fn init(plugins: &PluginHost, cx: &mut App) {
         id: format!("plugin.{}.{}", manifest.id, command.id),
         title: command.title.clone(),
         group: manifest.name.clone(),
+        menu: manifest.menu.then(|| manifest.id.clone()),
         default_keys: command.default_keys.clone(),
         context: EDITOR,
         action: Box::new(RunPluginCommand {
@@ -709,14 +787,54 @@ pub fn init(plugins: &PluginHost, cx: &mut App) {
         id: format!("panel.{}.{}", manifest.id, panel.id),
         title: format!("Pannello {}", panel.title),
         group: "Vista".into(),
+        menu: None,
         default_keys: panel.default_keys.clone(),
         context: None,
         action: Box::new(ToggleTool {
             id: format!("{}.{}", manifest.id, panel.id),
         }),
     }));
+    free_keys(&mut commands, cx.platform_info().os);
     cx.set_global(Registry(commands));
     apply(cx);
+}
+
+/// Toglie ai plugin le scorciatoie predefinite già prese, o che servono a scrivere.
+fn free_keys(commands: &mut [Command], os: OperatingSystem) {
+    let mut taken: Vec<_> = fixed()
+        .iter()
+        .filter_map(|(keys, _)| parse_keys(keys, os))
+        .collect();
+    for command in commands {
+        let Some(keys) = command.default_keys.as_deref() else {
+            continue;
+        };
+        let keys = parse_keys(keys, os).unwrap_or_default();
+        if command.id.starts_with("plugin.") || command.id.starts_with("panel.") {
+            let used = |other: &Keys| other.starts_with(&keys) || keys.starts_with(other);
+            let writes = keys.first().is_none_or(|(modifiers, key)| {
+                let function_key = key.len() > 1 && key.starts_with('f');
+                !(modifiers.control || modifiers.alt || modifiers.platform || function_key)
+            });
+            if writes || taken.iter().any(used) {
+                command.default_keys = None;
+                continue;
+            }
+        }
+        taken.push(keys);
+    }
+}
+
+type Keys = Vec<(gpui::Modifiers, String)>;
+
+/// Le combinazioni da premere, in un formato che si può confrontare.
+fn parse_keys(keys: &str, os: OperatingSystem) -> Option<Keys> {
+    keys.split_whitespace()
+        .map(|keys| {
+            let keystroke = Keystroke::parse_with_os(keys, os).ok()?;
+            Some((keystroke.modifiers, keystroke.key))
+        })
+        .collect()
 }
 
 /// Riregistra scorciatoie e menu dopo un cambio delle preferenze.
@@ -821,6 +939,14 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "edit.delete-line",
                 "edit.move-up",
                 "edit.move-down",
+                "edit.format",
+                "-",
+                "edit.find",
+                "edit.replace",
+                "edit.find-next",
+                "edit.find-previous",
+                "search.project",
+                "search.replace",
             ],
         ),
         (
@@ -845,6 +971,7 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "view.previous-tab",
                 "-",
                 "view.project",
+                "view.search",
                 "view.run",
                 "view.terminal",
                 "terminal.new",
@@ -876,21 +1003,16 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
     {
         view.extend(panels);
     }
-    // Un solo menu per tutti i plugin, con una linea tra l'uno e l'altro.
-    let mut items: Vec<Option<&Command>> = Vec::new();
-    for command in commands
-        .iter()
-        .filter(|command| command.id.starts_with("plugin."))
-    {
-        if let Some(Some(previous)) = items.last()
-            && previous.group != command.group
-        {
-            items.push(None);
+    // Un menu per ogni plugin che lo chiede. Gli altri comandi restano nella palette.
+    let mut last = None;
+    for command in commands.iter().filter(|command| command.menu.is_some()) {
+        if last != command.menu.as_ref() {
+            menus.push((command.group.clone(), Vec::new()));
+            last = command.menu.as_ref();
         }
-        items.push(Some(command));
-    }
-    if !items.is_empty() {
-        menus.push(("Plugin".into(), items));
+        if let Some((_, items)) = menus.last_mut() {
+            items.push(Some(command));
+        }
     }
     menus
 }
@@ -946,16 +1068,8 @@ pub fn reset(id: &str, cx: &mut App) -> Result<(), String> {
 /// Errore se `keys` appartiene a un comando diverso da `id`.
 fn check_free(id: &str, keys: &str, cx: &App) -> Result<(), String> {
     let os = cx.platform_info().os;
-    let parse = |keys: &str| {
-        keys.split_whitespace()
-            .map(|keys| {
-                let keystroke = Keystroke::parse_with_os(keys, os).ok()?;
-                Some((keystroke.modifiers, keystroke.key))
-            })
-            .collect::<Option<Vec<_>>>()
-    };
-    let wanted = parse(keys).ok_or_else(|| format!("scorciatoia non valida «{keys}»"))?;
-    let taken_by = |other: &str| parse(other).as_ref() == Some(&wanted);
+    let wanted = parse_keys(keys, os).ok_or_else(|| format!("scorciatoia non valida «{keys}»"))?;
+    let taken_by = |other: &str| parse_keys(other, os).as_ref() == Some(&wanted);
     if fixed().iter().any(|(other, _)| taken_by(other)) {
         return Err(format!(
             "{} serve a scrivere e a spostarsi nel testo",

@@ -33,6 +33,8 @@ pub struct Preferences {
     pub completion: bool,
     pub autosave: bool,
     pub autosave_seconds: f32,
+    /// Solo quando salva l'utente: può eseguire programmi del progetto.
+    pub format_on_save: bool,
     pub reopen_project: bool,
     pub local_history: bool,
     pub disabled_plugins: BTreeSet<String>,
@@ -58,6 +60,7 @@ impl Default for Preferences {
             completion: true,
             autosave: true,
             autosave_seconds: 2.,
+            format_on_save: false,
             reopen_project: true,
             local_history: true,
             disabled_plugins: BTreeSet::new(),
@@ -193,6 +196,10 @@ impl Settings {
         change(&mut self.preferences);
         self.preferences = std::mem::take(&mut self.preferences).clamped();
         self.save().inspect_err(|_| self.preferences = previous)
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
     pub fn path(&self) -> PathBuf {
@@ -364,7 +371,7 @@ impl Settings {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     match fs::read_to_string(path) {
         Ok(json) => serde_json::from_str(&json)
             .map(Some)
@@ -374,7 +381,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     }
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let json = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory).map_err(|error| error.to_string())?;

@@ -316,3 +316,34 @@ fn tools_written_in_the_text_are_used() {
     assert!(tools::may_be_written("```json\n{\n  \"na") && tools::may_be_written(two));
     assert!(!tools::may_be_written("{\"versione\"") && !tools::may_be_written("Ecco"));
 }
+
+#[test]
+fn a_task_waits_for_the_list_of_models() {
+    let (_folder, mut model) = started();
+    let document = DocumentSnapshot {
+        path: None,
+        text: String::new(),
+        selection: 0..0,
+        project: model.project.clone(),
+        unsaved_files: 0,
+    };
+    assert!(model.on_task("Fai", &document).is_err(), "sta lavorando");
+    model.busy = false;
+    let chosen = model.model.take();
+    let actions = model.on_task("Fai", &document).unwrap();
+    assert!(request(&actions).is_none());
+    assert!(model.on_task("Altro", &document).is_err());
+
+    model.searching = 1;
+    model.model = chosen;
+    assert!(request(&model.found(usize::MAX, &OK)).is_some());
+    assert_eq!(model.messages.last(), Some(&Message::User("Fai".into())));
+
+    // Senza modelli lo dice nella conversazione.
+    (model.busy, model.model) = (false, None);
+    model.on_task("Fai", &document).unwrap();
+    model.searching = 1;
+    model.found(usize::MAX, &OK);
+    assert_eq!(model.entries.last().unwrap().kind, ChatKind::Error);
+    assert!(!model.busy && model.task.is_none());
+}

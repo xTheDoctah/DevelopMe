@@ -3,17 +3,17 @@
 use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use developme_core::EditKind;
-use developme_plugin_api::{PanelContent, PanelEvent};
+use developme_plugin_api::{PanelContent, PanelEvent, Summary};
 use gpui::{
     Context, Entity, EventEmitter, FollowMode, KeyDownEvent, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Pixels, Point, Window, div, list, prelude::*, px, uniform_list,
+    MouseDownEvent, Pixels, Point, Window, div, list, prelude::*, px, relative, uniform_list,
 };
 
 use crate::{
     chat_view,
     commands::Newline,
     editor::Editor,
-    theme,
+    theme::{self, Colors},
     widgets::{self, checkbox, field, primary_button},
 };
 
@@ -252,6 +252,60 @@ impl PanelView {
     }
 }
 
+/// Un numero per ogni stato e una barra divisa in proporzione.
+fn draw_summary(summary: &Summary, colors: Colors) -> impl IntoElement + use<> {
+    let total: usize = summary.parts.iter().map(|part| part.count).sum();
+    let numbers = summary.parts.iter().map(|part| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .p_2()
+            .rounded(px(6.))
+            .bg(colors.background)
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .text_color(colors.mark(part.mark))
+                    .child(part.count.to_string()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_color(colors.muted)
+                    .child(part.label.clone()),
+            )
+    });
+    let numbers: Vec<_> = numbers.collect();
+    // Ciò che non ha un colore resta lo sfondo della barra.
+    let coloured = summary.parts.iter().filter(|part| part.mark.is_some());
+    let bar = coloured.map(|part| {
+        div()
+            .h_full()
+            .w(relative(part.count as f32 / total.max(1) as f32))
+            .bg(colors.mark(part.mark))
+    });
+    let bar: Vec<_> = bar.collect();
+    div()
+        .debug_selector(|| "summary".into())
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .p_2()
+        .child(div().truncate().child(summary.title.clone()))
+        .child(
+            div()
+                .flex()
+                .h(px(6.))
+                .w_full()
+                .rounded(px(3.))
+                .overflow_hidden()
+                .bg(colors.pressed())
+                .children(bar),
+        )
+        .child(div().flex().gap_2().children(numbers))
+}
+
 impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
@@ -278,6 +332,7 @@ impl Render for PanelView {
             .flex_col()
             .on_key_down(cx.listener(Self::key_down))
             .capture_action(cx.listener(Self::enter))
+            .children((self.content.summary.as_ref()).map(|summary| draw_summary(summary, colors)))
             .when(self.messages.item_count() > 0, |panel| {
                 panel.child(self.conversation(cx))
             })

@@ -244,6 +244,7 @@ impl Workspace {
             for id in ["edit.duplicate", "edit.delete-line"] {
                 items.push(MenuItem::known(id, true, cx));
             }
+            items.push(MenuItem::known("edit.format", writable, cx));
             let path = self.editor().read(cx).document.path().map(Path::to_owned);
             if let Some(path) = path {
                 items.push(None);

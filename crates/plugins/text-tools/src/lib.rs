@@ -19,6 +19,7 @@ impl Plugin for TextTools {
             id: "text-tools".into(),
             name: "Strumenti testo".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            menu: false,
             panels: Vec::new(),
             commands: vec![
                 command("uppercase", "Selezione in maiuscolo"),

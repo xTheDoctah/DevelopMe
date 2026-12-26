@@ -82,6 +82,7 @@ impl Plugin for Claude {
             id: "claude".into(),
             name: "Claude".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            menu: false,
             panels: vec![Panel {
                 id: PANEL.into(),
                 title: "Claude".into(),
@@ -141,6 +142,17 @@ impl Plugin for Claude {
         }
     }
 
+    fn on_task(&mut self, text: &str, document: &DocumentSnapshot) -> Actions {
+        self.project = document.project.clone();
+        if self.busy || self.waiting.is_some() {
+            return Err("sta già lavorando: aspetta che finisca o fermalo".into());
+        }
+        // Il file aperto non c'entra con il compito.
+        let mut actions = self.start(String::new(), text, text.to_owned())?;
+        actions.push(Action::ShowPanel(PANEL.into()));
+        Ok(actions)
+    }
+
     fn on_response(&mut self, callback: &str, response: Response, _: &DocumentSnapshot) -> Actions {
         Ok(match (callback, response) {
             (PROCESS, Response::Lines(lines)) => {
@@ -172,18 +184,24 @@ impl Claude {
         if text.is_empty() || self.busy || self.waiting.is_some() {
             return Ok(Vec::new());
         }
-        let Some(project) = &self.project else {
-            return Err("apri prima un progetto".into());
-        };
         let (title, content) = match chat::context(document) {
             Some((title, about)) => (title, format!("<editor>\n{about}\n</editor>\n\n{text}")),
             None => (String::new(), text.to_owned()),
+        };
+        let mut actions = self.start(title, text, content)?;
+        actions.insert(0, Action::ClearPanelInput(PANEL.into()));
+        Ok(actions)
+    }
+
+    /// Mostra `text` nella conversazione e manda `content` a Claude.
+    fn start(&mut self, title: String, text: &str, content: String) -> Actions {
+        let Some(project) = &self.project else {
+            return Err("apri prima un progetto".into());
         };
         let message = json!({"type": "user", "message": {"role": "user", "content": content}});
         let configured = has_configuration(project);
         self.entries
             .push(ChatEntry::new(ChatKind::User, title, text));
-        let clear = Action::ClearPanelInput(PANEL.into());
         if self.trusted.is_none() && configured {
             let mut question = ChatEntry::new(
                 ChatKind::Question,
@@ -197,11 +215,9 @@ impl Claude {
             ];
             self.entries.push(question);
             self.waiting = Some(message);
-            return Ok(vec![clear, self.panel()]);
+            return Ok(vec![self.panel()]);
         }
-        let mut actions = self.deliver(message)?;
-        actions.insert(0, clear);
-        Ok(actions)
+        self.deliver(message)
     }
 
     fn deliver(&mut self, message: Value) -> Actions {

@@ -105,6 +105,7 @@ pub struct Prepaint {
     layout: EditorLayout,
     numbers: Vec<ShapedLine>,
     current_line: Option<PaintQuad>,
+    /// Occorrenze della ricerca e selezione, dal basso verso l'alto.
     selections: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
     /// Le righe del testo proposto, con lo sfondo di quelle che coprono altro testo.
@@ -274,6 +275,7 @@ fn prepaint(
         shape_pieces(text, &[(whole, color)], 0..0)
     };
 
+    let current_match = editor.current_match().is_some();
     let document = &editor.document;
     let line_count = document.line_count();
     let digits = line_count.to_string().len().max(3);
@@ -368,13 +370,13 @@ fn prepaint(
     let range = selection.range();
     let text_left = text_bounds.left() - layout.scroll_left;
     let mut selections = Vec::new();
-    if !range.is_empty() {
-        for (index, line) in layout.lines.iter().enumerate() {
-            let row = first_line + index;
-            let start = document.line_start(row);
-            let end = start + document.line_text(row).len();
-            if range.end < start || range.start > end {
-                continue;
+    for (index, line) in layout.lines.iter().enumerate() {
+        let row = first_line + index;
+        let start = document.line_start(row);
+        let end = start + document.line_text(row).len();
+        let mut highlight = |range: &Range<usize>, color: Rgba| {
+            if range.is_empty() || range.end < start || range.start > end {
+                return;
             }
             let x = |offset: usize| {
                 line.shaped
@@ -393,10 +395,26 @@ fn prepaint(
                         point(text_left + from, layout.row_top(row)),
                         size(to - from, line_height),
                     ),
-                    colors.selection,
+                    color,
                 ));
             }
+        };
+        // Una riga lunghissima può contenerne molte: contano solo quelle che si vedono.
+        let at = |x: Pixels| {
+            let column = line.shaped.closest_index_for_x(x);
+            start + line.display.from_display(column)
+        };
+        let visible = at(layout.scroll_left)..at(layout.scroll_left + width);
+        let first = (editor.matches).partition_point(|found| found.end < visible.start);
+        let matches = editor.matches[first..].iter();
+        for found in matches.take_while(|found| found.start <= visible.end) {
+            highlight(found, colors.search_match);
         }
+        let color = match current_match {
+            true => colors.search_current,
+            false => colors.selection,
+        };
+        highlight(&range, color);
     }
 
     let cursor = cursor_x.map(|x| {

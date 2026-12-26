@@ -80,6 +80,7 @@ impl Plugin for Git {
             id: "git".into(),
             name: "Git".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            menu: true,
             panels: vec![
                 panel("commit", "Commit", COMMIT_ICON, DockSide::Left, 0),
                 panel("history", "Cronologia", HISTORY_ICON, DockSide::Bottom, 9),

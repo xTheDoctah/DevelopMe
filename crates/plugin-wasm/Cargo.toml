@@ -1,0 +1,14 @@
+[package]
+name = "developme-plugin-wasm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+developme-plugin-api.workspace = true
+serde_json.workspace = true
+wasmi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true

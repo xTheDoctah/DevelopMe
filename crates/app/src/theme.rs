@@ -47,6 +47,8 @@ colors! {
     accent: 0x3574f0ff, 0x3574f0ff;
     error: 0xf75464ff, 0xdb3b4bff;
     selection: 0x2e436eff, 0xd4e2ffff;
+    search_match: 0x2d543fff, 0xfcd47eff;
+    search_current: 0x7a5420ff, 0xffab4dff;
     current_line: 0x26282eff, 0xf5f8feff;
     hover: 0x393b40ff, 0xebecf0ff;
     added: 0x73bd79ff, 0x208a3cff;

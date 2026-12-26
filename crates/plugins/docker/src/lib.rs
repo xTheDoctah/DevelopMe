@@ -62,6 +62,7 @@ impl Plugin for Docker {
             id: "docker".into(),
             name: "Docker".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            menu: true,
             panels: vec![Panel {
                 id: "docker".into(),
                 title: "Docker".into(),

@@ -33,6 +33,15 @@ pub(crate) fn decode(bytes: Vec<u8>) -> io::Result<(String, LineEnding)> {
     })
 }
 
+/// Il testo di un file come lo mostra l'editor. `None` se è binario o in un'altra codifica.
+pub fn read(path: &Path) -> io::Result<Option<String>> {
+    let bytes = fs::read(path)?;
+    if bytes.contains(&0) {
+        return Ok(None);
+    }
+    Ok(decode(bytes).ok().map(|(text, _)| text))
+}
+
 pub(crate) fn encode(text: String, ending: LineEnding) -> String {
     match ending {
         LineEnding::Lf => text,

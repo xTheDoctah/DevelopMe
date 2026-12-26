@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_channel::{Receiver, Sender};
@@ -60,6 +60,66 @@ pub fn run(process: &Process) -> ProcessOutput {
             stderr: format!("{}: {error}", process.program),
         },
     }
+}
+
+pub enum Limited {
+    TimedOut,
+    Finished {
+        success: bool,
+        stdout: Vec<u8>,
+        stderr: String,
+    },
+}
+
+/// Come [`run`], ma dopo `limit` ferma il programma e i suoi figli.
+pub fn run_for(process: &Process, limit: Duration) -> io::Result<Limited> {
+    let end = Instant::now() + limit;
+    let mut command = command(process);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = process.input.clone();
+        thread::spawn(move || stdin.write_all(input.as_bytes()).ok());
+    }
+    let read = |output: Option<Box<dyn Read + Send>>| {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut output) = output {
+                output.read_to_end(&mut bytes).ok();
+            }
+            sender.send(bytes).ok();
+        });
+        receiver
+    };
+    let stdout = read(child.stdout.take().map(|output| Box::new(output) as _));
+    let stderr = read(child.stderr.take().map(|output| Box::new(output) as _));
+    let child = Arc::new(Mutex::new(Some(child)));
+    let running = Running {
+        child: child.clone(),
+    };
+    let (sender, status) = mpsc::channel();
+    // Raccoglie il processo anche quando lo si ferma: altrimenti resterebbe in elenco.
+    thread::spawn(move || sender.send(wait(&child)).ok());
+    let left = || end.saturating_duration_since(Instant::now());
+    let finished = (|| {
+        let stdout = stdout.recv_timeout(left()).ok()?;
+        let stderr = stderr.recv_timeout(left()).ok()?;
+        Some((status.recv_timeout(left()).ok()?, stdout, stderr))
+    })();
+    let Some((status, stdout, stderr)) = finished else {
+        running.stop(true);
+        return Ok(Limited::TimedOut);
+    };
+    Ok(Limited::Finished {
+        success: status?.success(),
+        stdout,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
 }
 
 /// Una riga di comando da interpretare con la shell del sistema.
@@ -372,6 +432,29 @@ mod tests {
         assert_eq!(cleaner.clean("2mverde\x1b[0m\r"), "verde");
         assert_eq!(cleaner.clean("\n10%\r"), "\n10%");
         assert_eq!(cleaner.clean("20%\x1b]0;titolo\x07!"), "\r20%!");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_programs_are_stopped() {
+        let run = |line: &str, input: &str| {
+            let (program, arguments) = shell(line);
+            let process = Process {
+                program,
+                arguments,
+                directory: std::env::temp_dir(),
+                input: input.into(),
+                ..Process::default()
+            };
+            run_for(&process, Duration::from_millis(500)).unwrap()
+        };
+        assert!(matches!(run("sleep 60 & wait", ""), Limited::TimedOut));
+        // Più di quanto contengano i canali, letto mentre si scrive.
+        let long = "a".repeat(300_000);
+        let Limited::Finished { stdout, .. } = run("cat", &long) else {
+            panic!("fermato");
+        };
+        assert_eq!(stdout.len(), long.len());
     }
 
     #[cfg(unix)]

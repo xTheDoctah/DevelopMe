@@ -88,6 +88,8 @@ pub struct LocalModel {
     busy: bool,
     steps: usize,
     trust_edits: bool,
+    /// Un compito arrivato prima di sapere quali modelli ci sono.
+    task: Option<String>,
     /// Il modello scelto non sa usare gli strumenti: può solo rispondere.
     without_tools: bool,
 }
@@ -110,6 +112,7 @@ impl Plugin for LocalModel {
             id: "local-model".into(),
             name: "Modello locale".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            menu: false,
             panels: vec![Panel {
                 id: PANEL.into(),
                 title: "Modello locale".into(),
@@ -206,6 +209,25 @@ impl Plugin for LocalModel {
             "allow" | "allow-edits" | "deny" => Ok(self.permission(&button)),
             _ => Ok(Vec::new()),
         }
+    }
+
+    fn on_task(&mut self, text: &str, document: &DocumentSnapshot) -> Actions {
+        self.project = document.project.clone();
+        if self.project.is_none() {
+            return Err("apri prima un progetto".into());
+        }
+        if self.busy || self.task.is_some() {
+            return Err("sta già lavorando: aspetta che finisca o fermalo".into());
+        }
+        let mut actions = if self.model.is_none() {
+            self.task = Some(text.to_owned());
+            self.search()
+        } else {
+            // Il file aperto non c'entra con il compito.
+            self.start(String::new(), text, text.to_owned())
+        };
+        actions.push(Action::ShowPanel(PANEL.into()));
+        Ok(actions)
     }
 
     fn on_response(&mut self, callback: &str, response: Response, _: &DocumentSnapshot) -> Actions {
@@ -305,7 +327,11 @@ impl LocalModel {
             let chosen = preferred.or(able).or(self.models.first());
             self.use_model(chosen.cloned());
         }
-        let mut actions = vec![self.panel()];
+        let mut actions = match self.task.take() {
+            Some(text) if self.model.is_some() => self.start(String::new(), &text, text.clone()),
+            Some(_) => self.fail("Il compito non è partito", NO_MODELS),
+            None => vec![self.panel()],
+        };
         if let Some(purpose) = self.choosing.take() {
             actions.push(self.choice(purpose));
         }
@@ -400,13 +426,18 @@ impl LocalModel {
             Some((title, about)) => (title, format!("{text}\n\n<editor>\n{about}\n</editor>")),
             None => (String::new(), text.to_owned()),
         };
+        let mut actions = vec![Action::ClearPanelInput(PANEL.into())];
+        actions.extend(self.start(title, text, content));
+        Ok(actions)
+    }
+
+    /// Mostra `text` nella conversazione e manda `content` al modello.
+    fn start(&mut self, title: String, text: &str, content: String) -> Vec<Action> {
         self.entries
             .push(ChatEntry::new(ChatKind::User, title, text));
         self.messages.push(Message::User(content));
         self.steps = 0;
-        let mut actions = vec![Action::ClearPanelInput(PANEL.into())];
-        actions.extend(self.ask());
-        Ok(actions)
+        self.ask()
     }
 
     fn ask(&mut self) -> Vec<Action> {
