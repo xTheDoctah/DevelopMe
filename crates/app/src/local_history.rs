@@ -49,6 +49,8 @@ fn now() -> u64 {
 
 /// Impronta FNV-1a: deve restare la stessa tra una versione e l'altra dell'editor.
 fn key(path: &Path) -> String {
+    // Su Windows lo stesso percorso si può scrivere con `/` o con `\`.
+    let path: PathBuf = path.components().collect();
     let hash = path
         .to_string_lossy()
         .bytes()

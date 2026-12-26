@@ -36,7 +36,9 @@ fn results(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<St
     workspace.read_with(cx, |workspace, cx| {
         let search = workspace.search.read(cx);
         let status = search.error.clone().unwrap_or_else(|| search.status(cx));
-        (search.lines(), status)
+        // Su Windows i percorsi si vedono con `\`.
+        let lines = search.lines().into_iter();
+        (lines.map(|line| line.replace('\\', "/")).collect(), status)
     })
 }
 

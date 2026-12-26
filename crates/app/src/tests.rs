@@ -5,9 +5,7 @@ use developme_plugin_api::{
     API_VERSION, Action, Chat, ChatEntry, ChatKind, DockSide, DocumentSnapshot, Event, Manifest,
     MarkKind, Panel, PanelButton, PanelContent, PanelEvent, Plugin, Process, Response,
 };
-use gpui::{
-    Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb, size,
-};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, rgb};
 use tempfile::TempDir;
 
 use super::*;
@@ -782,12 +780,12 @@ fn narrow_windows_collect_the_menus_that_do_not_fit(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("menu-»").is_none());
 
     // A metà strada i primi restano nella barra.
-    cx.simulate_resize(size(px(700.), px(500.)));
+    cx.simulate_resize(gpui::size(px(700.), px(500.)));
     cx.run_until_parked();
     assert!(cx.debug_bounds("menu-File").is_some());
     assert!(cx.debug_bounds("menu-Docker").is_none());
 
-    let window = size(px(360.), px(240.));
+    let window = gpui::size(px(360.), px(240.));
     cx.simulate_resize(window);
     cx.run_until_parked();
     assert!(cx.debug_bounds("menu-Git").is_none());
@@ -813,7 +811,7 @@ fn narrow_windows_collect_the_menus_that_do_not_fit(cx: &mut TestAppContext) {
 
     // Un menu vicino al bordo destro non esce dalla finestra.
     cx.simulate_keystrokes("escape");
-    let window = size(px(800.), px(500.));
+    let window = gpui::size(px(800.), px(500.));
     cx.simulate_resize(window);
     cx.run_until_parked();
     click("menu-Docker", cx);
