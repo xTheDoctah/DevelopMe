@@ -12,6 +12,7 @@ files() {
     install -Dm755 target/release/fucina "$1/usr/bin/fucina"
     install -Dm644 packaging/linux/fucina.desktop "$1/usr/share/applications/fucina.desktop"
     install -Dm644 packaging/linux/fucina.svg "$1/usr/share/icons/hicolor/scalable/apps/fucina.svg"
+    install -Dm644 LICENSE "$1/usr/share/doc/fucina/LICENSE"
     install -Dm644 crates/app/assets/JetBrainsMono-OFL.txt "$1/usr/share/doc/fucina/JetBrainsMono-OFL.txt"
 }
 
@@ -42,7 +43,7 @@ Name: fucina
 Version: $version
 Release: 1
 Summary: Editor di codice nativo
-License: LicenseRef-Proprietary
+License: MIT AND OFL-1.1
 Requires: fontconfig
 Requires: (libvulkan.so.1()(64bit) or libEGL.so.1()(64bit))
 Recommends: git

@@ -486,3 +486,8 @@ progetto si leggono con `read_file`, e `is_macos` dice quali tasti proporre. I p
 `/`. Una risposta con un'azione rifiutata si scarta tutta. L'identificatore e il nome non possono
 essere quelli di un plugin incluso, e una scorciatoia già presa si ignora. Il plugin va ricompilato
 quando cambia `API_VERSION`: se non corrisponde, Fucina lo dice e non lo carica.
+
+## Licenza
+
+Fucina è distribuita con licenza [MIT](LICENSE). Il font incluso, JetBrains Mono, ha la licenza
+[OFL](crates/app/assets/JetBrainsMono-OFL.txt).

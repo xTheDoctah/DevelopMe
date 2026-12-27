@@ -73,7 +73,7 @@ jobs:
           cargo build --release --locked
           if ((& target/release/fucina.exe --version | Out-String).Trim() -ne "Fucina $env:VERSION") { throw "versione inattesa" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path target/release/fucina.exe, crates/app/assets/JetBrainsMono-OFL.txt `
+          Compress-Archive -Path target/release/fucina.exe, LICENSE, crates/app/assets/JetBrainsMono-OFL.txt `
             -DestinationPath "dist/fucina-$env:VERSION-windows-x64.zip"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress }

@@ -21,7 +21,7 @@ for size in 16 32 128 256 512; do
     sips -z $double $double packaging/macos/fucina.png --out "$icons/icon_${size}x${size}@2x.png" > /dev/null
 done
 iconutil -c icns -o "$app/Resources/fucina.icns" "$icons"
-cp crates/app/assets/JetBrainsMono-OFL.txt "$app/Resources/"
+cp LICENSE crates/app/assets/JetBrainsMono-OFL.txt "$app/Resources/"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Info.plist"
 plutil -lint "$app/Info.plist"
 
