@@ -1283,6 +1283,7 @@ dependencies = [
  "developme-plugin-text-tools",
  "developme-plugin-wasm",
  "dirs 7.0.0",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "ignore",

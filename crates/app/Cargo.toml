@@ -30,6 +30,9 @@ serde_json.workspace = true
 sha2.workspace = true
 similar.workspace = true
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
