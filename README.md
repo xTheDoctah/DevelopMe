@@ -405,8 +405,8 @@ configurazione del sistema (`~/.config` su Linux).
 I pacchetti si creano su GitHub, con il workflow «Release»:
 
 - a mano, da Actions, «Run workflow»: si scaricano dagli Artifacts dell'esecuzione;
-- con un tag uguale alla versione in `Cargo.toml`, per esempio `v0.1.0`: in più prepara una bozza
-  di release, da pubblicare a mano.
+- con un tag uguale alla versione in `Cargo.toml`, per esempio `v0.1.0`: in più pubblica
+  la release, se test e pacchetti riescono su tutti e tre i sistemi.
 
 Escono `.deb`, `.rpm` e `.tar.gz` per Linux x64, un installer e uno `.zip` per Windows x64, un
 `.dmg` per Mac Apple Silicon e Intel. Non sono firmati con un certificato: alla prima apertura
