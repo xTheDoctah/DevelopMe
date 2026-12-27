@@ -455,6 +455,25 @@ fn create(template: &Template, root: &Path, name: &str) -> io::Result<()> {
     file.save(root).map_err(io::Error::other)
 }
 
+/// La posizione proposta: di fianco a `near`, o nella cartella dell'utente.
+pub fn default_place(near: Option<&Path>) -> String {
+    let place = near.and_then(Path::parent).map(Path::to_owned);
+    let place = place.or_else(dirs::home_dir).unwrap_or_default();
+    place.display().to_string()
+}
+
+/// La posizione scritta dall'utente, che può cominciare con `~`.
+pub fn absolute_place(place: &str) -> Result<PathBuf, String> {
+    let place = match (place.strip_prefix('~'), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches(['/', '\\'])),
+        _ => PathBuf::from(place),
+    };
+    match place.is_absolute() {
+        true => Ok(place),
+        false => Err("La posizione deve essere un percorso completo".into()),
+    }
+}
+
 pub enum NewProjectEvent {
     Closed,
     Created {
@@ -479,9 +498,7 @@ impl EventEmitter<NewProjectEvent> for NewProject {}
 impl NewProject {
     /// `near` è il progetto aperto: il nuovo va di fianco.
     pub fn new(near: Option<&Path>, cx: &mut Context<Self>) -> Self {
-        let place = near.and_then(Path::parent).map(Path::to_owned);
-        let place = place.or_else(dirs::home_dir).unwrap_or_default();
-        let place = place.display().to_string();
+        let place = default_place(near);
         Self {
             fields: [
                 cx.new(|cx| Editor::field("", cx)),
@@ -507,14 +524,7 @@ impl NewProject {
         if name.contains(['/', '\\']) || name == "." || name == ".." {
             return Err("Il nome non può contenere barre".into());
         }
-        let place = match (place.strip_prefix('~'), dirs::home_dir()) {
-            (Some(rest), Some(home)) => home.join(rest.trim_start_matches(['/', '\\'])),
-            _ => PathBuf::from(place),
-        };
-        match place.is_absolute() {
-            true => Ok(place.join(name)),
-            false => Err("La posizione deve essere un percorso completo".into()),
-        }
+        Ok(absolute_place(&place)?.join(name))
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {

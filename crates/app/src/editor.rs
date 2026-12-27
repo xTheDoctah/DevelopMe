@@ -1,21 +1,61 @@
 //! Vista dell'editor: traduce input e azioni in modifiche al [`Document`].
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc, time::Duration};
 
 use developme_core::{Document, EditKind, Movement, Selection};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
     FontFeatures, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    ScrollEvent, UTF16Selection, Window, div, point, prelude::*, px,
+    ScrollEvent, Task, UTF16Selection, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::{
     commands::*,
-    completion::Completion,
+    completion::{self, Completion, Item},
     editor_element::{EditorElement, EditorLayout},
     settings::Settings,
     theme,
+    widgets::popup,
 };
+
+/// Quanto il mouse resta fermo su un problema prima di mostrarne il messaggio.
+const HOVER_DELAY: Duration = Duration::from_millis(300);
+
+/// Dal più grave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+/// Un problema trovato nel codice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub range: Range<usize>,
+    pub severity: Severity,
+    pub message: String,
+    /// Chi l'ha trovato e il suo codice, per esempio `ts 2345`. Può essere vuoto.
+    pub source: String,
+}
+
+/// I suggerimenti da chiedere al server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wanted {
+    /// Dove comincia la parola da completare.
+    pub start: usize,
+    /// Il testo scritto, se è tra quelli che aprono l'elenco, come `.`.
+    pub trigger: Option<String>,
+    pub asked: bool,
+}
+
+/// Un suggerimento del server appena accettato: può portare altre modifiche, come un import.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Accepted {
+    pub item: serde_json::Value,
+    /// Il testo che precedeva il suggerimento.
+    pub before: String,
+}
 
 pub struct Editor {
     pub document: Document,
@@ -41,6 +81,42 @@ pub struct Editor {
     pub completion: Option<Completion>,
     /// Le occorrenze da evidenziare, in ordine. Quella selezionata è l'attuale.
     pub matches: Vec<Range<usize>>,
+    /// I problemi del codice, dal primo. Si spostano con il testo.
+    pub diagnostics: Vec<Diagnostic>,
+    /// I testi che aprono i suggerimenti, se li dà un server.
+    pub triggers: Option<Rc<Vec<String>>>,
+    /// Da prendere per chiedere i suggerimenti al server.
+    pub wanted: Option<Wanted>,
+    /// Da prendere per completare ciò che si è accettato.
+    pub accepted: Option<Accepted>,
+    /// Il problema sotto il mouse.
+    pointed: Option<usize>,
+    /// Il suo messaggio si vede.
+    explained: bool,
+    explaining: Option<Task<()>>,
+}
+
+/// Dove finisce un problema dopo una modifica. `None` se il suo testo non c'è più.
+fn moved(range: Range<usize>, removed: &Range<usize>, inserted: usize) -> Option<Range<usize>> {
+    let after = |offset: usize| offset - removed.len() + inserted;
+    if removed.start >= range.end {
+        return Some(range);
+    }
+    if removed.end <= range.start {
+        return Some(after(range.start)..after(range.end));
+    }
+    if removed.start <= range.start && removed.end >= range.end {
+        return None;
+    }
+    let start = match removed.start <= range.start {
+        true => removed.start + inserted,
+        false => range.start,
+    };
+    let end = match removed.end <= range.end {
+        true => after(range.end),
+        false => removed.start,
+    };
+    Some(start..end)
 }
 
 impl Editor {
@@ -60,6 +136,13 @@ impl Editor {
             suggestion: None,
             completion: None,
             matches: Vec::new(),
+            diagnostics: Vec::new(),
+            triggers: None,
+            wanted: None,
+            accepted: None,
+            pointed: None,
+            explained: false,
+            explaining: None,
         }
     }
 
@@ -81,6 +164,8 @@ impl Editor {
 
     pub fn set_document(&mut self, document: Document, window: &Window, cx: &mut Context<Self>) {
         self.document = document;
+        self.diagnostics.clear();
+        self.accepted = None;
         self.scroll_top = 0.;
         self.scroll_left = px(0.);
         self.selecting = false;
@@ -97,10 +182,152 @@ impl Editor {
         self.marked = None;
         self.suggestion = None;
         self.completion = None;
+        self.wanted = None;
+        self.move_diagnostics();
+        self.stop_explaining();
         self.revision += 1;
         self.reveal_cursor = true;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
+    }
+
+    // --- Problemi ---
+
+    pub fn set_diagnostics(&mut self, mut found: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        for diagnostic in &mut found {
+            diagnostic.range = self.visible_range(&diagnostic.range);
+        }
+        found.sort_by_key(|found| (found.range.start, found.severity));
+        self.diagnostics = found;
+        self.stop_explaining();
+        cx.notify();
+    }
+
+    /// Un intervallo vuoto si allarga al carattere dopo, o a quello prima a fine riga.
+    fn visible_range(&self, range: &Range<usize>) -> Range<usize> {
+        let document = &self.document;
+        let start = document.clip(range.start);
+        let end = document.clip(range.end.max(start));
+        if start < end {
+            return start..end;
+        }
+        let row = document.line_of(start);
+        let line = document.line_text(row);
+        let (before, after) = line.split_at((start - document.line_start(row)).min(line.len()));
+        let width = |ch: Option<char>| ch.map(char::len_utf8);
+        match (
+            width(after.chars().next()),
+            width(before.chars().next_back()),
+        ) {
+            (Some(next), _) => start..start + next,
+            (None, Some(previous)) => start - previous..start,
+            (None, None) => start..start,
+        }
+    }
+
+    fn move_diagnostics(&mut self) {
+        let changes = self.document.take_changes();
+        let document = &self.document;
+        self.diagnostics.retain_mut(|diagnostic| {
+            // Quelli su una riga vuota non hanno testo da perdere.
+            let was_empty = diagnostic.range.is_empty();
+            for (removed, inserted) in &changes {
+                match moved(diagnostic.range.clone(), removed, *inserted) {
+                    Some(range) => diagnostic.range = range,
+                    None => return false,
+                }
+            }
+            let range = &diagnostic.range;
+            diagnostic.range = document.clip(range.start)..document.clip(range.end);
+            was_empty || !diagnostic.range.is_empty()
+        });
+    }
+
+    /// Il più grave dei problemi in quel punto.
+    fn diagnostic_at(&self, offset: usize) -> Option<usize> {
+        let found = self.diagnostics.iter().enumerate();
+        found
+            .take_while(|(_, found)| found.range.start <= offset)
+            .filter(|(_, found)| offset <= found.range.end)
+            .min_by_key(|(_, found)| found.severity)
+            .map(|(index, _)| index)
+    }
+
+    pub fn diagnostic_at_cursor(&self) -> Option<&Diagnostic> {
+        let index = self.diagnostic_at(self.document.selection().head)?;
+        self.diagnostics.get(index)
+    }
+
+    /// Va al problema dopo o prima del cursore. Finché ci sono errori, solo a quelli.
+    fn go_to_problem(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
+        let worst = |found: &&Diagnostic| found.severity == Severity::Error;
+        let has_errors = self.diagnostics.iter().any(|found| worst(&found));
+        let starts: Vec<_> = (self.diagnostics.iter())
+            .filter(|found| !has_errors || worst(found))
+            .map(|found| found.range.start)
+            .collect();
+        let cursor = self.document.selection().head;
+        let next = match forward {
+            true => (starts.iter().find(|start| **start > cursor)).or(starts.first()),
+            false => (starts.iter().rfind(|start| **start < cursor)).or(starts.last()),
+        };
+        if let Some(&start) = next {
+            self.select(start..start, window, cx);
+        }
+    }
+
+    fn stop_explaining(&mut self) {
+        self.pointed = None;
+        self.explained = false;
+        self.explaining = None;
+    }
+
+    /// Il mouse si è mosso sopra l'editor.
+    fn point_at(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let over = (self.layout.as_ref())
+            .filter(|layout| !self.selecting && layout.is_over_text(event.position))
+            .and_then(|layout| layout.offset_at(event.position, &self.document));
+        let pointed = over.and_then(|offset| self.diagnostic_at(offset));
+        if pointed == self.pointed {
+            return;
+        }
+        let was_explained = self.explained;
+        self.stop_explaining();
+        self.pointed = pointed;
+        if was_explained {
+            cx.notify();
+        }
+        if pointed.is_some() {
+            self.explaining = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOVER_DELAY).await;
+                this.update(cx, |this, cx| {
+                    this.explained = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// Il messaggio del problema sotto il mouse.
+    fn explanation(&self, colors: theme::Colors) -> Option<impl IntoElement + use<>> {
+        let index = self.pointed.filter(|_| self.explained)?;
+        let diagnostic = self.diagnostics.get(index)?;
+        let layout = self.layout.as_ref()?;
+        let start = layout.position_of(diagnostic.range.start, &self.document)?;
+        let below = point(start.x, start.y + layout.line_height + px(2.));
+        let text = popup(colors)
+            .debug_selector(|| "problem".into())
+            .max_w(px(560.))
+            .px_3()
+            .py_2()
+            .child(diagnostic.message.clone())
+            .when(!diagnostic.source.is_empty(), |text| {
+                let source = div().text_color(colors.muted);
+                text.child(source.child(diagnostic.source.clone()))
+            });
+        let text = anchored().position(below).snap_to_window().child(text);
+        Some(deferred(text).with_priority(1))
     }
 
     pub fn select(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
@@ -154,25 +381,103 @@ impl Editor {
         }
     }
 
-    fn complete(&mut self, asked: bool, cx: &mut Context<Self>) {
+    /// `typed` è il testo appena scritto, `previous` l'elenco che era aperto.
+    fn complete(
+        &mut self,
+        asked: bool,
+        typed: &str,
+        previous: Option<Completion>,
+        cx: &mut Context<Self>,
+    ) {
         let enabled = asked || cx.global::<Settings>().preferences().completion;
-        if self.is_code() && enabled && !self.is_composing() {
-            self.completion = Completion::new(&self.document, asked, cx);
-            cx.notify();
+        if !self.is_code() || !enabled || self.is_composing() {
+            return;
         }
+        cx.notify();
+        let Some(triggers) = &self.triggers else {
+            self.completion = Completion::new(&self.document, asked, cx);
+            return;
+        };
+        if !self.document.selection().is_empty() {
+            return;
+        }
+        let start = completion::word_start(&self.document);
+        let wanted = |trigger| Wanted {
+            start,
+            trigger,
+            asked,
+        };
+        // L'elenco del server vale finché si scrive la stessa parola.
+        let known = previous.filter(|previous| previous.start == start && !asked);
+        if let Some((known, incomplete)) =
+            known.and_then(|previous| Some((previous.known?, previous.incomplete)))
+        {
+            self.completion = Completion::offered(&self.document, known, incomplete, false);
+            if incomplete {
+                self.wanted = Some(wanted(None));
+            }
+            return;
+        }
+        let is_trigger = !["", " ", "*"].contains(&typed) && triggers.iter().any(|t| t == typed);
+        if asked || is_trigger {
+            self.wanted = Some(wanted(is_trigger.then(|| typed.to_owned())));
+        } else if !typed.is_empty() && completion::is_name(&self.document) {
+            self.wanted = Some(wanted(None));
+        }
+    }
+
+    /// I suggerimenti del server per la parola che comincia a `start`. Intanto l'utente può
+    /// averne scritta un'altra parte, o essere andato altrove.
+    pub fn offer(
+        &mut self,
+        items: Vec<Item>,
+        start: usize,
+        incomplete: bool,
+        asked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_composing()
+            || !self.document.selection().is_empty()
+            || completion::word_start(&self.document) != start
+        {
+            return;
+        }
+        if items.is_empty() {
+            self.completion = match asked {
+                true => Completion::new(&self.document, true, cx),
+                false => None,
+            };
+            cx.notify();
+            return;
+        }
+        // Una risposta più precisa non cambia la riga scelta.
+        let chosen = (self.completion.as_ref())
+            .and_then(|old| Some(old.items.get(old.selected)?.label.clone()))
+            .filter(|_| self.completion.as_ref().is_some_and(|old| old.selected > 0));
+        self.completion = Completion::offered(&self.document, Rc::new(items), incomplete, asked);
+        if let (Some(completion), Some(chosen)) = (&mut self.completion, chosen) {
+            let at = completion
+                .items
+                .iter()
+                .position(|item| item.label == chosen);
+            completion.selected = at.unwrap_or(0);
+        }
+        cx.notify();
     }
 
     pub fn accept_completion(&mut self, item: usize, window: &Window, cx: &mut Context<Self>) {
         let Some(completion) = self.completion.take() else {
             return;
         };
-        let Some(word) = completion.items.get(item) else {
+        let Some(item) = completion.items.into_iter().nth(item) else {
             return;
         };
-        let range = completion.start..self.document.selection().head;
+        let before = (item.data.as_ref()).map(|_| self.document.slice(0..item.from));
+        let range = item.from..self.document.selection().head;
         self.edit(window, cx, |document| {
-            document.replace(range, word, EditKind::Other)
+            document.replace(range, &item.insert, EditKind::Other)
         });
+        self.accepted = (item.data.zip(before)).map(|(item, before)| Accepted { item, before });
         self.typed = true;
     }
 
@@ -213,10 +518,10 @@ impl Editor {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        let completing = self.completion.is_some();
+        let previous = self.completion.take();
         self.edit(window, cx, |document| document.delete(Movement::Left));
-        if completing {
-            self.complete(false, cx);
+        if previous.is_some() {
+            self.complete(false, "", previous, cx);
         }
     }
 
@@ -328,6 +633,7 @@ impl Editor {
         }
         // Una tacca della rotella vale tre righe.
         let speed = if event.delta.precise() { 1. } else { 3. };
+        self.stop_explaining();
         self.scroll_top = (self.scroll_top - f64::from(delta.y / line_height) * speed).max(0.);
         self.scroll_left = (self.scroll_left - delta.x * speed as f32).max(px(0.));
         cx.notify();
@@ -436,10 +742,11 @@ impl EntityInputHandler for Editor {
         if composing {
             self.document.seal_undo_group();
         }
+        let previous = self.completion.take();
         self.changed(window, cx);
         self.typed = remaining.is_none();
         self.suggestion = remaining;
-        self.complete(false, cx);
+        self.complete(false, text, previous, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -514,10 +821,12 @@ impl Render for Editor {
             let below = point(start.x, start.y + layout.line_height + px(2.));
             Some(completion.menu(below, colors, cx))
         });
+        let explanation = self.explanation(colors);
         let settings = cx.global::<Settings>();
         let preferences = settings.preferences();
         let tab_width = preferences.tab_width;
         div()
+            .id("editor")
             .font_family(settings.editor_font().to_owned())
             .font_features(FontFeatures::disable_ligatures())
             .text_size(px(preferences.editor_font_size))
@@ -530,7 +839,15 @@ impl Render for Editor {
             .text_color(colors.text)
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::move_cursor))
-            .on_action(cx.listener(|this, _: &Complete, _, cx| this.complete(true, cx)))
+            .on_action(cx.listener(|this, _: &Complete, _, cx| this.complete(true, "", None, cx)))
+            .on_action(
+                cx.listener(|this, _: &NextProblem, window, cx| {
+                    this.go_to_problem(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &PreviousProblem, window, cx| {
+                this.go_to_problem(false, window, cx)
+            }))
             .on_action(cx.listener(Self::move_page))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
@@ -583,10 +900,18 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_scroll(cx.listener(Self::scroll))
+            .on_mouse_move(cx.listener(Self::point_at))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.pointed.is_some() {
+                    this.stop_explaining();
+                    cx.notify();
+                }
+            }))
             .child(EditorElement::new(
                 cx.entity(),
                 cx.listener(Self::mouse_move),
             ))
             .children(menu)
+            .children(explanation)
     }
 }

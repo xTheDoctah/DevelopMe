@@ -323,3 +323,20 @@ fn saving_with_another_extension_changes_the_colors() {
     document.save_to(&directory.path().join("a.json")).unwrap();
     assert!(document.highlight(1..3)[1].is_empty());
 }
+
+#[test]
+fn changes_are_reported_in_order() {
+    let mut document = Document::new("abc");
+    document.replace(1..2, "xy", EditKind::Other);
+    document.undo();
+    assert_eq!(document.take_changes(), [(1..2, 2), (1..3, 1)]);
+    assert!(document.take_changes().is_empty());
+    // Se nessuno le prende non si accumulano.
+    for _ in 0..10_000 {
+        document.insert("a", EditKind::Other);
+    }
+    assert!(document.take_changes().len() < 5_000);
+    let mut log = Document::log();
+    log.append("testo\r", 100);
+    assert!(log.take_changes().is_empty());
+}

@@ -2,7 +2,9 @@
 
 use std::{fs, path::Path};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
+};
 
 use crate::{
     commands,
@@ -39,6 +41,42 @@ fn results(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<St
         // Su Windows i percorsi si vedono con `\`.
         let lines = search.lines().into_iter();
         (lines.map(|line| line.replace('\\', "/")).collect(), status)
+    })
+}
+
+/// La finestra di ricerca, che deve essere aperta.
+fn search_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> VisualTestContext {
+    cx.run_until_parked();
+    let handle = workspace.read_with(cx, |workspace, _| workspace.search_window);
+    let handle = handle.expect("finestra di ricerca chiusa");
+    assert!(cx.windows().contains(&handle));
+    VisualTestContext::from_window(handle, cx)
+}
+
+fn double_click(selector: &'static str, cx: &mut VisualTestContext) {
+    click(selector, cx);
+    let position = cx.debug_bounds(selector).unwrap().center();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    cx.simulate_event(MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 2,
+    });
+}
+
+fn previewed(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<(String, String)> {
+    workspace.read_with(cx, |workspace, cx| {
+        let (path, selected) = workspace.search.read(cx).previewed(cx)?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        Some((name, selected))
     })
 }
 
@@ -252,6 +290,8 @@ fn searching_the_project(cx: &mut TestAppContext) {
     type_text("l'ago ", cx);
 
     press("search.project", cx);
+    let main = cx;
+    let cx = &mut search_window(&workspace, main);
     type_text("ago", cx);
     let (lines, status) = results(&workspace, cx);
     assert_eq!(
@@ -268,14 +308,38 @@ fn searching_the_project(cx: &mut TestAppContext) {
     );
     assert_eq!(status, "5 risultati in 2 file · 1 file oltre 2 MB saltati");
 
-    click("found-3", cx);
+    // Il primo risultato è già in anteprima; un clic ne mostra un altro senza aprirlo.
+    assert_eq!(
+        previewed(&workspace, cx),
+        Some(("b.txt".into(), "ago".into()))
+    );
+    click("found-5", cx);
     cx.run_until_parked();
+    assert_eq!(
+        previewed(&workspace, cx),
+        Some(("c.txt".into(), "ago".into()))
+    );
+    assert!(cx.debug_bounds("search-preview").is_some());
+    assert_eq!(text(&workspace, cx), "l'ago ago su disco");
+
+    // Il doppio clic apre il file e chiude la finestra.
+    double_click("found-3", cx);
+    let cx = main;
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
     // Il file CRLF nell'editor ha solo `\n`: le posizioni sono quelle.
     assert_eq!(text(&workspace, cx), "uno\n\tdue ago\nAGO ago");
     assert_eq!(selected(&workspace, cx), (17, "ago".into()));
 
     // La selezione diventa la ricerca, e quella vecchia non lascia risultati.
     press("search.project", cx);
+    let main = cx;
+    let cx = &mut search_window(&workspace, main);
+    // Le scorciatoie valgono anche lì, senza aprirne un'altra.
+    press("search.replace", cx);
+    press("search.project", cx);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
     click("search-case", cx);
     click("search-word", cx);
     assert_eq!(results(&workspace, cx).0.len(), 6);
@@ -293,21 +357,54 @@ fn searching_the_project(cx: &mut TestAppContext) {
         results(&workspace, cx).1,
         "Nessun risultato · 1 file oltre 2 MB saltati"
     );
+    assert_eq!(previewed(&workspace, cx), None);
     click("search-word", cx);
     press("edit.select-all", cx);
     type_text("^l'a", cx);
     assert_eq!(results(&workspace, cx).0.len(), 2);
-    // Con le frecce e Invio, senza mouse.
-    cx.simulate_keystrokes("down enter");
+    // Con Invio, senza mouse.
+    cx.simulate_keystrokes("enter");
+    let cx = main;
     cx.run_until_parked();
     assert_eq!(selected(&workspace, cx), (0, "l'a".into()));
 
     // Esc torna all'editor.
     press("search.project", cx);
     results(&workspace, cx);
-    cx.simulate_keystrokes("escape");
+    search_window(&workspace, cx).simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
     type_text("!", cx);
     assert_eq!(text(&workspace, cx), "!go ago su disco");
+}
+
+#[gpui::test]
+fn the_search_window_closes_with_the_editor(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    press("search.project", cx);
+    search_window(&workspace, cx);
+    drop(workspace);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn enter_never_opens_a_result_of_the_previous_text(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    write(project.path(), &[("a.txt", "uno due")]);
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    press("search.project", cx);
+    let cx = &mut search_window(&workspace, cx);
+    type_text("uno", cx);
+    results(&workspace, cx);
+    press("edit.select-all", cx);
+    type_text("due", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    assert_eq!(results(&workspace, cx).0, ["a.txt 1", "1: uno due"]);
 }
 
 #[gpui::test]
@@ -322,6 +419,7 @@ fn too_many_results_are_declared(cx: &mut TestAppContext) {
     );
     let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
     press("search.replace", cx);
+    let cx = &mut search_window(&workspace, cx);
     type_text("x", cx);
     let (lines, status) = results(&workspace, cx);
     assert_eq!(lines.len(), 5_002);
@@ -369,6 +467,8 @@ fn replacing_in_the_project(cx: &mut TestAppContext) {
     open_file(&workspace, &root.join("aperto.txt"), cx);
     type_text("bozza ", cx);
     press("search.replace", cx);
+    let main = cx;
+    let cx = &mut search_window(&workspace, main);
     click("search-regex", cx);
     type_text(r"v(\d)", cx);
     cx.simulate_keystrokes("tab");
@@ -420,6 +520,8 @@ fn replacing_in_the_project(cx: &mut TestAppContext) {
     assert_eq!(read("aperto.txt"), "v3");
     assert_eq!(text(&workspace, cx), "bozza w3");
     cx.simulate_keystrokes("escape");
+    let cx = main;
+    cx.run_until_parked();
     press("edit.undo", cx);
     assert_eq!(text(&workspace, cx), "bozza v3");
 
@@ -448,6 +550,7 @@ fn replacing_warns_when_history_is_off_and_lists_similar_words(cx: &mut TestAppC
         commands::apply(cx);
     });
     press("search.replace", cx);
+    let cx = &mut search_window(&workspace, cx);
     click("search-fuzzy", cx);
     type_text("colore", cx);
     results(&workspace, cx);

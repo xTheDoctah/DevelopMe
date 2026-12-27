@@ -1,0 +1,11 @@
+{
+  "name": "conta-parole",
+  "modules": [
+    {
+      "type": "cargo",
+      "directory": "",
+      "workspace": false
+    }
+  ],
+  "configurations": []
+}

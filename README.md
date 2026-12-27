@@ -20,9 +20,21 @@ comando è `fucina`:
 
 `rust-toolchain.toml` fissa la versione di Rust, che rustup scarica da solo.
 
-Accetta una cartella o un file. Senza argomenti riapre l'ultimo progetto con le sue schede.
+Accetta una cartella o un file. Senza argomenti riapre l'ultimo progetto con le sue schede; se non ce
+n'è uno, mostra la schermata iniziale.
 
 ## Progetti
+
+La schermata iniziale crea, apre o clona un progetto ed elenca quelli recenti: si cercano scrivendo, si
+scelgono con le frecce e Invio. A sinistra ci sono anche Personalizza e Plugin. File, Chiudi progetto
+chiude anche i file aperti e ci torna. Per scrivere senza un progetto, l'ingranaggio in basso ha Nuovo
+file e Apri file.
+
+File, Clona da Git, GitHub o GitLab usa il comando `git` installato e apre il progetto appena finito.
+Accetta un indirizzo HTTPS o SSH e, per GitHub e GitLab, anche `utente/progetto`. L'elenco dei tuoi
+repository viene da [`gh`](https://cli.github.com) e [`glab`](https://docs.gitlab.com/cli/): installali ed
+esegui una volta `gh auth login` o `glab auth login`. Fucina non conserva password né token: scrive nella
+configurazione del progetto scaricato che per quel sito git li chieda a `gh` o `glab`.
 
 File, Nuovo progetto crea una cartella con i file per cominciare: vuoto, Java da solo o con
 Maven o Gradle, JavaScript, TypeScript, Angular, Python con pip, uv, Poetry, Pipenv, PDM, Hatch o
@@ -64,7 +76,6 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Sostituisci nel file | ctrl+R | cmd+R |
 | Trova nel progetto | ctrl+shift+F | cmd+shift+F |
 | Sostituisci nel progetto | ctrl+shift+R | cmd+shift+R |
-| Pannello Cerca | alt+3 | cmd+3 |
 | Mostra o nascondi progetto | alt+1 | cmd+1 |
 | Suggerimenti | ctrl+Spazio | ctrl+Spazio |
 | Terminale | alt+F12 | alt+F12 |
@@ -80,8 +91,9 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 ## Cerca e sostituisci
 
 Nel file (ctrl+F) o in tutto il progetto (ctrl+shift+F) si parte dal testo selezionato, se sta su una
-riga. Nella barra Invio e shift+Invio vanno avanti e indietro, Esc chiude. Nel pannello le frecce
-scelgono un risultato e Invio lo apre. Gli interruttori si combinano:
+riga. Nella barra Invio e shift+Invio vanno avanti e indietro, Esc chiude. La ricerca nel progetto ha una
+finestra propria, con l'anteprima del risultato scelto: si sceglie con le frecce o un clic, si apre con
+Invio o un doppio clic, Esc torna all'editor. Gli interruttori si combinano:
 
 | | Significato |
 |---|---|
@@ -98,7 +110,7 @@ trovato deve cominciare e finire con una parola o una parte di un nome (`calcola
 
 La ricerca nel progetto salta i file ignorati da git, quelli che non sono testo UTF-8 e quelli oltre i
 2 MB, e mostra i primi 5000 risultati, avvisando se ce ne sono altri. Dei file aperti e non salvati
-guarda il testo nell'editor. Se poi i file cambiano, Invio cerca di nuovo, purché nessun risultato sia scelto.
+guarda il testo nell'editor. Se poi i file cambiano, ctrl+shift+F dall'editor cerca di nuovo.
 
 Per sostituire, ctrl+R o ctrl+shift+R. Con `.*` valgono `$1`, `${nome}` e `$$`; altrimenti il testo è
 letterale. "Sostituisci tutto" nel file si annulla in un passo. Nel progetto si sostituisce una
@@ -316,6 +328,25 @@ l'assistente finisce di rispondere, quando salvi il file o torni alla finestra.
   completa il codice…", perché occupa la scheda grafica mentre scrivi. Ne servono di adatti, come
   `qwen2.5-coder` o `codegemma`.
 
+## Analisi del codice
+
+Nei file TypeScript e JavaScript di un progetto Fucina segnala errori e avvisi mentre scrivi, e
+suggerisce membri, funzioni e tipi aggiungendo da solo l'import che serve. F2 e Maiusc+F2 vanno al
+problema successivo e precedente; la barra di stato li conta.
+
+Il lavoro lo fa un server del linguaggio, che Fucina cerca ma non include:
+
+- da TypeScript 7 è già dentro il pacchetto `typescript` del progetto;
+- per le versioni precedenti serve `typescript-language-server`. Se manca, un clic su «server
+  assente» nella barra di stato propone di installarlo.
+
+Il server esegue programmi che stanno nella cartella del progetto, quindi la prima volta Fucina
+chiede il permesso. La scelta resta nella tua cartella di configurazione, non nel progetto, e si
+cambia con «Attiva o disattiva l'analisi del codice», nel menu Modifica.
+
+Se cambi file fuori dall'editor, per esempio con `git` o `npm install`, i risultati possono restare
+indietro: usa «Riavvia l'analisi del codice». I file oltre 2 MB non vengono analizzati.
+
 ## Colori del codice
 
 Si colorano Rust, JavaScript, TypeScript, Python, Java, Kotlin, Scala, C, C++, C#, Go, Swift, Dart,
@@ -368,6 +399,18 @@ nell'app con licenza [OFL](crates/app/assets/JetBrainsMono-OFL.txt); si cambia d
 
 Preferenze, temi caricati e sessione stanno nella cartella `developme`, il vecchio nome, dentro quella di
 configurazione del sistema (`~/.config` su Linux).
+
+## Pacchetti
+
+I pacchetti si creano su GitHub, con il workflow «Release»:
+
+- a mano, da Actions, «Run workflow»: si scaricano dagli Artifacts dell'esecuzione;
+- con un tag uguale alla versione in `Cargo.toml`, per esempio `v0.1.0`: in più prepara una bozza
+  di release, da pubblicare a mano.
+
+Escono `.deb`, `.rpm` e `.tar.gz` per Linux x64, un installer e uno `.zip` per Windows x64, un
+`.dmg` per Mac Apple Silicon e Intel. Non sono firmati con un certificato: alla prima apertura
+Windows e macOS avvisano.
 
 ## Struttura
 

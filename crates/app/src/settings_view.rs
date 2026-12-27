@@ -26,6 +26,13 @@ enum Section {
     Plugins,
 }
 
+/// Le parti che la prima schermata mostra al suo interno.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Customize,
+    Plugins,
+}
+
 struct PreferenceOption {
     section: Section,
     id: &'static str,
@@ -164,6 +171,8 @@ pub struct SettingsView {
     /// Comando in attesa dei nuovi tasti. Finché la sottoscrizione vive, i tasti
     /// arrivano qui invece di eseguire comandi.
     recording: Option<(String, Subscription)>,
+    /// Se è parte della prima schermata invece di una finestra.
+    page: Option<Page>,
     /// Un plugin esterno che aspetta il consenso dell'utente.
     pub candidate: Option<Candidate>,
     /// Esito dell'ultima operazione; `true` se è un errore.
@@ -179,9 +188,18 @@ impl SettingsView {
         Self {
             focus: cx.focus_handle(),
             section: Section::General,
+            page: None,
             recording: None,
             candidate: None,
             message,
+        }
+    }
+
+    pub fn embedded(page: Page, cx: &mut Context<Self>) -> Self {
+        Self {
+            page: Some(page),
+            message: None,
+            ..Self::new(cx)
         }
     }
 
@@ -315,6 +333,60 @@ impl SettingsView {
     }
 
     // --- Disegno ---
+
+    fn page(&self, page: Page, colors: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let heading = |text: &'static str| {
+            div()
+                .px_3()
+                .pt_4()
+                .pb_1()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text)
+        };
+        let content = match page {
+            Page::Plugins => self.plugins(colors, cx),
+            Page::Customize => div()
+                .id("customize")
+                .size_full()
+                .overflow_y_scroll()
+                .child(heading("Tema"))
+                .child(div().child(self.themes(colors, cx)))
+                .child(heading("Generale"))
+                .child(self.options(Section::General, colors, cx))
+                .child(
+                    div().flex().p_3().child(
+                        button("all-settings", "Tutte le impostazioni…", colors)
+                            .debug_selector(|| "all-settings".into())
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(commands::OpenSettings), cx)
+                            }),
+                    ),
+                )
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .child(div().flex_1().min_h_0().p_3().child(content))
+            .children(self.message_bar(colors))
+            .into_any_element()
+    }
+
+    fn message_bar(&self, colors: Colors) -> Option<impl IntoElement + use<>> {
+        let (text, is_error) = self.message.clone()?;
+        Some(
+            div()
+                .flex_none()
+                .px_4()
+                .py_2()
+                .border_t_1()
+                .border_color(colors.border)
+                .text_color(if is_error { colors.error } else { colors.muted })
+                .child(text),
+        )
+    }
 
     /// Righe con un interruttore o un numero, dalla tabella [`OPTIONS`].
     fn options(
@@ -694,6 +766,9 @@ impl Focusable for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
+        if let Some(page) = self.page {
+            return self.page(page, colors, cx);
+        }
         let sections = [
             (Section::General, "Generale"),
             (Section::Editor, "Editor"),
@@ -777,16 +852,8 @@ impl Render for SettingsView {
                             )
                             .child(div().flex_1().min_w_0().min_h_0().p_2().child(content)),
                     )
-                    .children(self.message.clone().map(|(text, is_error)| {
-                        div()
-                            .flex_none()
-                            .px_4()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(colors.border)
-                            .text_color(if is_error { colors.error } else { colors.muted })
-                            .child(text)
-                    })),
+                    .children(self.message_bar(colors)),
             )
+            .into_any_element()
     }
 }

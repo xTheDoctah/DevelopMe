@@ -2,12 +2,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chat_view;
+mod clone_project;
 mod commands;
 mod compare;
 mod completion;
 mod console;
 mod context_menu;
 mod detect;
+#[cfg(test)]
+mod diagnostic_tests;
 mod diff;
 mod docks;
 mod editor;
@@ -24,7 +27,12 @@ mod formatter;
 mod frame;
 mod history_actions;
 mod icons;
+mod language_server;
+#[cfg(test)]
+mod language_tests;
+mod languages;
 mod local_history;
+mod lsp;
 mod menu_bar;
 mod merge_view;
 mod new_project;
@@ -46,6 +54,9 @@ mod search_tests;
 mod settings;
 mod settings_view;
 mod shell;
+mod start_screen;
+#[cfg(test)]
+mod start_tests;
 mod terminal;
 mod terminal_element;
 mod terminal_keys;

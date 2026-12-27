@@ -29,7 +29,12 @@ pub fn open<'a>(
         commands::init(&host, cx);
     });
     let path = path.map(Path::to_owned);
-    cx.add_window_view(|window, cx| Workspace::new(path, host, window, cx))
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(path, host, window, cx));
+    // Quasi tutti i test cominciano dall'editor.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_start(window, cx)
+    });
+    (workspace, cx)
 }
 
 pub fn temporary() -> TempDir {
@@ -1371,7 +1376,10 @@ fn programs_run_with_the_version_of_the_project(cx: &mut TestAppContext) {
 fn suggestions(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<String> {
     workspace.read_with(cx, |workspace, cx| {
         let completion = &workspace.editor().read(cx).completion;
-        (completion.as_ref()).map_or_else(Vec::new, |completion| completion.items.clone())
+        (completion.as_ref()).map_or_else(Vec::new, |completion| {
+            let labels = completion.items.iter().map(|item| item.label.clone());
+            labels.collect()
+        })
     })
 }
 

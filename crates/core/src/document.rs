@@ -19,6 +19,9 @@ use crate::{
 /// Oltre questa dimensione il testo resta di un solo colore.
 const HIGHLIGHT_LIMIT: usize = 10 * 1024 * 1024;
 
+/// Modifiche ricordate per [`Document::take_changes`]. Oltre, si dimenticano.
+const MAX_CHANGES: usize = 4096;
+
 /// `anchor` resta ferma mentre `head`, il cursore, si muove.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -113,6 +116,8 @@ pub struct Document {
     /// Stato della sintassi all'inizio di ogni riga già vista. Una modifica cancella
     /// quelli delle righe successive.
     syntax: RefCell<Vec<State>>,
+    /// Vedi [`Document::take_changes`].
+    changes: Vec<(Range<usize>, usize)>,
 }
 
 fn next_version() -> u64 {
@@ -148,6 +153,7 @@ impl Document {
             line_ending: LineEnding::native(),
             read_only: false,
             syntax: RefCell::default(),
+            changes: Vec::new(),
         }
     }
 
@@ -175,6 +181,15 @@ impl Document {
     pub fn with_title(title: &str, text: &str) -> Self {
         Self {
             title: Some(title.to_owned()),
+            ..Self::new(text)
+        }
+    }
+
+    /// Il contenuto di un file da leggere e copiare, non da modificare.
+    pub fn preview(path: &Path, text: &str) -> Self {
+        Self {
+            path: Some(path.to_owned()),
+            read_only: true,
             ..Self::new(text)
         }
     }
@@ -822,8 +837,20 @@ impl Document {
         }
     }
 
+    /// Le modifiche dall'ultima chiamata, in ordine: l'intervallo tolto e i byte inseriti
+    /// al suo posto. Serve a spostare ciò che indica un punto del testo. Non comprende
+    /// quelle dei registri, né un file riletto dal disco.
+    pub fn take_changes(&mut self) -> Vec<(Range<usize>, usize)> {
+        std::mem::take(&mut self.changes)
+    }
+
     fn splice(&mut self, range: Range<usize>, text: &str) {
         self.will_change(range.start);
+        // Nessuno le sta prendendo.
+        if self.changes.len() >= MAX_CHANGES {
+            self.changes.clear();
+        }
+        self.changes.push((range.clone(), text.len()));
         let start = self.rope.byte_to_char(range.start);
         let end = self.rope.byte_to_char(range.end);
         self.rope.remove(start..end);

@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::docks::Layout;
 use crate::theme::{self, Theme};
 
+const MAX_RECENT: usize = 30;
+
 /// Contenuto di `settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -368,6 +370,52 @@ impl Settings {
 
     pub fn save_session(&self, session: &Session) -> Result<(), String> {
         write_json(&self.directory.join("session.json"), session)
+    }
+
+    // --- Progetti fidati ---
+
+    /// Se si possono eseguire i programmi del progetto senza che l'utente li lanci. `None`
+    /// se non ha ancora scelto. Sta qui e non nel progetto, che potrebbe decidere da sé.
+    pub fn trusted(&self, root: &Path) -> Option<bool> {
+        let choices: Option<BTreeMap<PathBuf, bool>> =
+            read_json(&self.directory.join("trusted.json")).ok()?;
+        choices?.get(root).copied()
+    }
+
+    pub fn trust(&self, root: &Path, trusted: bool) -> Result<(), String> {
+        let path = self.directory.join("trusted.json");
+        // Un file che non si legge non va sovrascritto.
+        let choices: Option<BTreeMap<PathBuf, bool>> = read_json(&path)?;
+        let mut choices = choices.unwrap_or_default();
+        choices.insert(root.to_owned(), trusted);
+        write_json(&path, &choices)
+    }
+
+    // --- Progetti recenti ---
+
+    /// Dal più recente. Come la sessione, un elenco illeggibile vale come vuoto.
+    pub fn recent_projects(&self) -> Vec<PathBuf> {
+        read_json(&self.directory.join("recent.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn remember_project(&self, path: &Path) -> Result<(), String> {
+        let mut recent = self.recent_projects();
+        if recent.first().is_some_and(|first| first == path) {
+            return Ok(());
+        }
+        recent.retain(|other| other != path);
+        recent.insert(0, path.to_owned());
+        recent.truncate(MAX_RECENT);
+        write_json(&self.directory.join("recent.json"), &recent)
+    }
+
+    pub fn forget_project(&self, path: &Path) -> Result<(), String> {
+        let mut recent = self.recent_projects();
+        recent.retain(|other| other != path);
+        write_json(&self.directory.join("recent.json"), &recent)
     }
 }
 

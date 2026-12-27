@@ -15,6 +15,8 @@ use gpui::{
 
 use crate::{editor::Editor, theme::Colors, widgets::popup};
 
+/// Con un server, dopo il filtro.
+const MAX_OFFERED: usize = 200;
 /// Attorno al cursore, in byte: nei file enormi contano i nomi vicini.
 const NEARBY: usize = 200_000;
 const MAX_ITEMS: usize = 50;
@@ -75,11 +77,70 @@ fn distance(word: &str, typed: &str) -> Option<u8> {
     Some(if skipped { 2 } else { 1 })
 }
 
+/// Un suggerimento.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub label: String,
+    /// Per esempio il modulo da importare. Può essere vuoto.
+    pub detail: String,
+    pub kind: &'static str,
+    pub insert: String,
+    /// Da qui al cursore il testo si sostituisce con `insert`.
+    pub from: usize,
+    pub sort: String,
+    /// La voce come l'ha mandata il server, per chiedergli il resto quando si accetta.
+    pub data: Option<serde_json::Value>,
+}
+
+impl Item {
+    fn word(word: &str, from: usize) -> Self {
+        Self {
+            label: word.into(),
+            detail: String::new(),
+            kind: "",
+            insert: word.into(),
+            from,
+            sort: String::new(),
+            data: None,
+        }
+    }
+}
+
+/// Dove comincia la parola che finisce al cursore.
+pub fn word_start(document: &Document) -> usize {
+    let cursor = document.selection().head;
+    let line = document.slice(document.line_start(document.line_of(cursor))..cursor);
+    cursor - (line.len() - line.trim_end_matches(is_word).len())
+}
+
+/// `offset` sta in un commento o in una stringa.
+fn in_text(document: &Document, offset: usize) -> bool {
+    let row = document.line_of(offset);
+    let column = offset - document.line_start(row);
+    let tokens = document.highlight(row..row + 1);
+    tokens.iter().flatten().any(|token| {
+        matches!(token.kind, TokenKind::Comment | TokenKind::String)
+            && token.range.contains(&column)
+    })
+}
+
+/// Il cursore è alla fine di un nome che si sta scrivendo, non di un numero né di un testo.
+pub fn is_name(document: &Document) -> bool {
+    let start = word_start(document);
+    let word = document.slice(start..document.selection().head);
+    let first = word.chars().next();
+    first.is_some_and(|ch| !ch.is_ascii_digit()) && !in_text(document, start)
+}
+
 pub struct Completion {
     /// Dove comincia la parola da completare.
     pub start: usize,
-    pub items: Vec<String>,
+    pub items: Vec<Item>,
     pub selected: usize,
+    /// Tutto ciò che ha risposto il server. Assente per le parole dei file.
+    pub known: Option<Rc<Vec<Item>>>,
+    /// Scrivendo ancora, il server potrebbe rispondere altro.
+    pub incomplete: bool,
 }
 
 impl Completion {
@@ -91,21 +152,12 @@ impl Completion {
             return None;
         }
         let cursor = document.selection().head;
-        let row = document.line_of(cursor);
-        let line_start = document.line_start(row);
-        let line = document.slice(line_start..cursor);
-        let typed = &line[line.trim_end_matches(is_word).len()..];
-        let start = cursor - typed.len();
+        let start = word_start(document);
+        let typed = &document.slice(start..cursor);
         if !asked {
-            let column = start - line_start;
-            let tokens = document.highlight(row..row + 1);
-            let in_text = tokens.iter().flatten().any(|token| {
-                matches!(token.kind, TokenKind::Comment | TokenKind::String)
-                    && token.range.contains(&column)
-            });
             let is_number = typed.starts_with(|ch: char| ch.is_ascii_digit());
-            let complete = keywords.iter().flatten().any(|keyword| *keyword == typed);
-            if typed.chars().count() < 2 || in_text || is_number || complete {
+            let complete = keywords.iter().flatten().any(|keyword| keyword == typed);
+            if typed.chars().count() < 2 || is_number || complete || in_text(document, start) {
                 return None;
             }
         }
@@ -150,8 +202,46 @@ impl Completion {
         items.truncate(MAX_ITEMS);
         (!items.is_empty()).then(|| Self {
             start,
-            items: items.iter().map(|(word, _)| (*word).to_owned()).collect(),
+            items: (items.iter())
+                .map(|(word, _)| Item::word(word, start))
+                .collect(),
             selected: 0,
+            known: None,
+            incomplete: false,
+        })
+    }
+
+    /// Tra le risposte del server, quelle che somigliano a ciò che si è scritto.
+    pub fn offered(
+        document: &Document,
+        known: Rc<Vec<Item>>,
+        incomplete: bool,
+        asked: bool,
+    ) -> Option<Self> {
+        if !document.selection().is_empty() {
+            return None;
+        }
+        let start = word_start(document);
+        let typed = document.slice(start..document.selection().head);
+        // È già un nome intero: Invio deve andare a capo.
+        if !asked && !typed.is_empty() && known.iter().any(|item| item.label == typed) {
+            return None;
+        }
+        let mut found: Vec<_> = known
+            .iter()
+            .filter_map(|item| Some((distance(&item.label, &typed)?, item)))
+            .collect();
+        found.sort_by(|(a, item), (b, other)| {
+            (a, &item.sort, &item.label).cmp(&(b, &other.sort, &other.label))
+        });
+        found.truncate(MAX_OFFERED);
+        let items: Vec<_> = found.into_iter().map(|(_, item)| item.clone()).collect();
+        (!items.is_empty()).then_some(Self {
+            start,
+            items,
+            selected: 0,
+            known: Some(known),
+            incomplete,
         })
     }
 
@@ -168,8 +258,10 @@ impl Completion {
     ) -> impl IntoElement + use<> {
         let first = (self.selected + 1).saturating_sub(MAX_VISIBLE);
         let items = self.items.iter().enumerate().skip(first).take(MAX_VISIBLE);
-        let rows = items.map(|(index, word)| {
+        let rows = items.map(|(index, item)| {
             div()
+                .flex()
+                .gap_3()
                 .px_2()
                 .when(index == self.selected, |row| row.bg(colors.selection))
                 .hover(move |row| row.bg(colors.hover))
@@ -180,14 +272,28 @@ impl Completion {
                         this.accept_completion(index, window, cx);
                     }),
                 )
-                .child(word.clone())
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(320.))
+                        .truncate()
+                        .child(item.label.clone()),
+                )
+                .when(!item.kind.is_empty(), |row| {
+                    let kind = div().flex_none().text_color(colors.muted);
+                    row.child(kind.child(item.kind))
+                })
+                .when(!item.detail.is_empty(), |row| {
+                    let detail = div().flex_1().min_w_0().truncate();
+                    row.child(detail.text_color(colors.muted).child(item.detail.clone()))
+                })
         });
         let rows: Vec<_> = rows.collect();
         let menu = popup(colors)
             .debug_selector(|| "completion".into())
             .occlude()
             .min_w(px(180.))
-            .max_w(px(480.))
+            .max_w(px(560.))
             .py_1()
             .children(rows);
         deferred(anchored().position(position).snap_to_window().child(menu)).with_priority(1)

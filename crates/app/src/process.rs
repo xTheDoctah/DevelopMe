@@ -2,7 +2,7 @@
 
 use std::{
     io::{self, BufRead, Read, Write},
-    process::{Child, Command, ExitStatus, Output, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -314,6 +314,44 @@ pub fn converse(process: &Process) -> io::Result<(Conversation, Receiver<LineEve
         input,
     };
     Ok((conversation, receiver))
+}
+
+/// Un programma con cui si dialoga in un formato proprio.
+pub struct Piped {
+    pub running: Running,
+    pub input: ChildStdin,
+    pub output: ChildStdout,
+    /// La fine di ciò che ha scritto tra gli errori, quando si chiude.
+    pub errors: mpsc::Receiver<String>,
+}
+
+pub fn pipe(process: &Process) -> io::Result<Piped> {
+    let mut command = command(process);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let missing = || io::Error::from(io::ErrorKind::BrokenPipe);
+    let input = child.stdin.take().ok_or_else(missing)?;
+    let output = child.stdout.take().ok_or_else(missing)?;
+    let (sender, errors) = mpsc::channel();
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || sender.send(last_part(stderr)).ok());
+    }
+    let child = Arc::new(Mutex::new(Some(child)));
+    let running = Running {
+        child: child.clone(),
+    };
+    // Raccoglie il processo quando finisce.
+    thread::spawn(move || wait(&child));
+    Ok(Piped {
+        running,
+        input,
+        output,
+        errors,
+    })
 }
 
 /// Legge tutto ma conserva solo la fine, dove di solito c'è l'errore.

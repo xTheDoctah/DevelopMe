@@ -13,24 +13,27 @@ use developme_plugin_api::{
     PluginHost, Process, ProcessOutput, Response,
 };
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, PathPromptOptions, PromptButton, PromptLevel, Rgba, SharedString, Subscription,
-    Task, WeakEntity, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgba,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, PathPromptOptions, PromptButton, PromptLevel, Rgba, SharedString,
+    Subscription, Task, WeakEntity, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    px, rgba,
 };
 
 use crate::{
+    clone_project::CloneView,
     commands::{self, *},
     compare::CompareView,
     completion,
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
     context_menu::ContextMenu,
     detect,
-    docks::{Layout, PROJECT, RUN, SEARCH, STATUS_HEIGHT, TERMINAL, Tool, hint},
+    docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, TERMINAL, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
     find_bar::FindBar,
     formatter, frame,
     icons::{self, icon},
+    languages::Languages,
     local_history::LocalHistory,
     menu_bar,
     merge_view::MergeView,
@@ -46,6 +49,7 @@ use crate::{
     search_panel::SearchPanel,
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
+    start_screen::StartScreen,
     terminal_panel::TerminalPanel,
     text_prompt::{TextPrompt, TextPromptEvent},
     theme,
@@ -85,6 +89,10 @@ pub struct Workspace {
     pub prompt: Option<(Entity<TextPrompt>, Subscription)>,
     pub run_settings: Option<(Entity<RunSettings>, Subscription)>,
     pub new_project: Option<(Entity<NewProjectView>, Subscription)>,
+    /// Finché scarica si chiude solo da sé.
+    pub clone: Option<(Entity<CloneView>, Subscription)>,
+    /// Presente finché copre l'editor: senza progetto e senza file aperti.
+    pub start: Option<StartScreen>,
     pub compare: Option<(Entity<CompareView>, Subscription)>,
     /// Si chiude solo da sé, per non perdere le scelte già fatte.
     pub merge: Option<(Entity<MergeView>, Subscription)>,
@@ -94,6 +102,9 @@ pub struct Workspace {
     pub find: FindBar,
     /// La ricerca in tutto il progetto.
     pub search: Entity<SearchPanel>,
+    /// La finestra che la mostra. Può essere già stata chiusa.
+    pub search_window: Option<AnyWindowHandle>,
+    pub opening_search: Option<Task<()>>,
     _search_events: Subscription,
     pub terminals: Entity<TerminalPanel>,
     _terminal_events: Subscription,
@@ -106,6 +117,8 @@ pub struct Workspace {
     /// Le cartelle in cui cercare i formattatori.
     pub formatters: Vec<PathBuf>,
     pub installing: Option<Installing>,
+    /// I server che analizzano il codice.
+    pub languages: Languages,
     pub plugins: PluginHost,
     /// I programmi con cui dialogano i plugin, per plugin e `callback`.
     pub conversations: BTreeMap<(String, String), (Conversation, Task<()>)>,
@@ -159,9 +172,14 @@ impl Workspace {
 
         cx.on_app_quit(|this, _| {
             this.conversations.clear();
+            this.languages.stop();
             async {}
         })
         .detach();
+
+        // Da sola la finestra di ricerca terrebbe vivo il programma.
+        cx.on_release(|this, cx| this.remove_search_window(cx))
+            .detach();
 
         let history = LocalHistory::new(cx.global::<Settings>().history_directory());
         cx.background_executor()
@@ -182,13 +200,6 @@ impl Workspace {
             tools.push(Self::plugin_tool(manifest, panel, window, cx));
         }
 
-        tools.push(Tool {
-            id: SEARCH.into(),
-            title: "Cerca".into(),
-            icon: icons::SEARCH.into(),
-            side: DockSide::Bottom,
-            panel: None,
-        });
         tools.push(Tool {
             id: RUN.into(),
             title: "Esecuzione".into(),
@@ -225,12 +236,16 @@ impl Workspace {
             prompt: None,
             run_settings: None,
             new_project: None,
+            clone: None,
+            start: None,
             compare: None,
             merge: None,
             console,
             _console_finished: console_finished,
             find: FindBar::new(window, cx),
             search,
+            search_window: None,
+            opening_search: None,
             _search_events: search_events,
             terminals,
             _terminal_events: terminal_events,
@@ -240,6 +255,7 @@ impl Workspace {
             sdks: Sdks::system(),
             formatters: formatter::system_folders(),
             installing: None,
+            languages: Languages::default(),
             plugins,
             conversations: BTreeMap::new(),
             history,
@@ -269,6 +285,11 @@ impl Workspace {
             None => this.keeps_session = true,
         }
         this.keeps_session = this.keeps_session || this.tree.is_some();
+        if this.tree.is_none()
+            && (this.tabs.iter()).all(|tab| tab.editor.read(cx).document.is_pristine())
+        {
+            this.show_start(window, cx);
+        }
         let problems = cx.global::<Settings>().problems.join(" · ");
         if !problems.is_empty() {
             this.show(problems, true, cx);
@@ -307,10 +328,13 @@ impl Workspace {
         self.tabs.len()
     }
 
-    fn update_title(&mut self, window: &mut Window, cx: &App) {
+    pub fn update_title(&mut self, window: &mut Window, cx: &App) {
         let document = &self.editor().read(cx).document;
         let marker = if document.is_modified() { "• " } else { "" };
-        let title = format!("{marker}{} — Fucina", name_of(document));
+        let title = match self.start {
+            Some(_) => "Benvenuto in Fucina".into(),
+            None => format!("{marker}{} — Fucina", name_of(document)),
+        };
         if title != self.title {
             window.set_window_title(&title);
             window.set_window_edited(document.is_modified());
@@ -349,6 +373,7 @@ impl Workspace {
             if editor.update(cx, |editor, _| std::mem::take(&mut editor.typed)) {
                 this.schedule_suggestion(window, cx);
             }
+            this.language_changed(&editor, window, cx);
             this.update_title(window, cx);
             this.update_find(window, cx);
             if is_modified(&editor, cx) {
@@ -366,8 +391,16 @@ impl Workspace {
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
+        self.start = None;
         window.focus(&self.editor().focus_handle(cx), cx);
         self.document_changed(window, cx);
+    }
+
+    /// Passa dalla prima schermata all'editor.
+    pub fn leave_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start.is_some() {
+            self.activate(self.active, window, cx);
+        }
     }
 
     /// La scheda attiva mostra un altro documento, o lo stesso con un altro percorso.
@@ -379,6 +412,7 @@ impl Workspace {
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.set_active(path.as_deref(), cx));
         }
+        self.reconcile_languages(window, cx);
         self.save_session(cx);
         cx.notify();
     }
@@ -594,6 +628,7 @@ impl Workspace {
             ));
         }
         self.emit(Event::DocumentWillSave, editor, window, cx);
+        let created = !path.exists();
         let result = editor.update(cx, |editor, cx| {
             cx.notify();
             editor.document.save_to(path)
@@ -605,6 +640,7 @@ impl Workspace {
         let text = editor.read(cx).document.text();
         self.record_saved(path, &text, cx);
         self.document_changed(window, cx);
+        self.language_saved(path, created, cx);
         self.refresh_tree(cx);
         if same_file(path, &cx.global::<Settings>().path()) {
             self.reload_settings(cx);
@@ -699,7 +735,7 @@ impl Workspace {
 
     /// Esegue `then` subito, oppure dopo che l'utente ha deciso cosa fare delle
     /// modifiche non salvate. Se annulla, o un salvataggio fallisce, non lo esegue.
-    fn with_changes_handled(
+    pub fn with_changes_handled(
         &mut self,
         mut editors: Vec<Entity<Editor>>,
         window: &mut Window,
@@ -886,6 +922,7 @@ impl Workspace {
         self.refresh_tree(cx);
         self.reload_configurations(cx);
         self.reload_files(window, cx);
+        self.retry_languages(window, cx);
         let callback = &event.spec.process.callback;
         if event.spec.plugin.is_none() && callback == INSTALLED {
             self.sdk_installed(event.success, window, cx);
@@ -1074,20 +1111,7 @@ impl Workspace {
     fn project_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = theme::colors(cx);
         let name = self.project_name(cx);
-        let badge = name.as_ref().map(|name| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(20.))
-                .rounded(px(4.))
-                .bg(project_color(name))
-                .text_color(gpui::white())
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(initials(name))
-        });
+        let badge = name.as_ref().map(|name| project_badge(name, 20.));
         div()
             .id("project")
             .flex()
@@ -1114,7 +1138,9 @@ impl Workspace {
             .child(icon(icons::CHEVRON_DOWN, 12., colors.muted))
     }
 
-    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Coprirebbe le domande sulle modifiche.
+        self.remove_search_window(cx);
         self.with_changes_handled(self.all_editors(), window, cx, |_, window, _| {
             window.remove_window()
         });
@@ -1150,7 +1176,12 @@ impl Workspace {
         );
         self.tree = Some((tree, subscription));
         self.keeps_session = true;
+        self.start = None;
+        if let Err(error) = cx.global::<Settings>().remember_project(&path) {
+            self.show(format!("Progetti recenti non salvati: {error}"), true, cx);
+        }
         self.reload_configurations(cx);
+        self.reconcile_languages(window, cx);
         self.emit(Event::ProjectChanged, &self.editor().clone(), window, cx);
         cx.notify();
     }
@@ -1167,6 +1198,7 @@ impl Workspace {
         self.reload_configurations(cx);
         self.refresh_tree(cx);
         self.reload_files(window, cx);
+        self.retry_languages(window, cx);
         self.emit(Event::WindowActivated, &self.editor().clone(), window, cx);
     }
 
@@ -1278,7 +1310,7 @@ impl Workspace {
         }
     }
 
-    fn emit(
+    pub fn emit(
         &mut self,
         event: Event,
         editor: &Entity<Editor>,
@@ -1805,11 +1837,9 @@ impl Workspace {
         self.compare = None;
         self.open_menu = None;
         self.context_menu = None;
-        let focus = match &self.merge {
-            Some((merge, _)) => merge.focus_handle(cx),
-            None => self.editor().focus_handle(cx),
-        };
-        window.focus(&focus, cx);
+        // Un comando dato da tastiera non deve fermare uno scaricamento.
+        self.clone = (self.clone.take()).filter(|(view, _)| view.read(cx).is_cloning());
+        window.focus(&self.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -2028,12 +2058,30 @@ impl Workspace {
     }
 
     pub fn shows_status_bar(&self, cx: &App) -> bool {
-        cx.global::<Settings>().preferences().status_bar || self.message.is_some()
+        let wanted = cx.global::<Settings>().preferences().status_bar && self.start.is_none();
+        wanted || self.message.is_some()
     }
 
-    fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = theme::colors(cx);
-        let document = &self.editor().read(cx).document;
+        let language = self.language_status(cx).map(|text| {
+            div()
+                .id("language")
+                .debug_selector(|| "language".into())
+                .flex_none()
+                .cursor_pointer()
+                .hover(move |status| status.text_color(colors.text))
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                    this.language_clicked(event.position(), window, cx)
+                }))
+                .child(text)
+        });
+        let editor = self.editor().read(cx);
+        let document = &editor.document;
+        let problem = editor
+            .diagnostic_at_cursor()
+            .filter(|_| self.start.is_none());
+        let problem = problem.map(|problem| problem.message.replace('\n', " "));
         let (line, column) = document.cursor_position();
         let path = document.path().map_or_else(
             || name_of(document),
@@ -2062,16 +2110,20 @@ impl Workspace {
                         colors.text
                     })
                     .child(message.text.clone()),
-                None => div().flex_1().min_w_0().truncate().child(path),
+                None => (div().flex_1().min_w_0().truncate()).child(problem.unwrap_or(path)),
             })
-            .children(
-                self.plugin_status
-                    .values()
-                    .map(|text| div().flex_none().child(text.clone())),
-            )
-            .child(div().flex_none().child(format!("{line}:{column}")))
-            .child(div().flex_none().child(document.line_ending().label()))
-            .child(div().flex_none().child("UTF-8"))
+            // Il resto riguarda l'editor, che la prima schermata copre.
+            .when(self.start.is_none(), |bar| {
+                bar.children(language)
+                    .children(
+                        self.plugin_status
+                            .values()
+                            .map(|text| div().flex_none().child(text.clone())),
+                    )
+                    .child(div().flex_none().child(format!("{line}:{column}")))
+                    .child(div().flex_none().child(document.line_ending().label()))
+                    .child(div().flex_none().child("UTF-8"))
+            })
     }
 
     /// Barra in alto: menu, progetto, esecuzione e, se serve, pulsanti della finestra.
@@ -2133,7 +2185,23 @@ impl Workspace {
     }
 }
 
-fn folder_name(path: &Path) -> String {
+/// Il quadrato colorato con le iniziali del progetto.
+pub fn project_badge(name: &str, size: f32) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(size / 5.))
+        .bg(project_color(name))
+        .text_color(gpui::white())
+        .text_size(px(size / 2.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initials(name))
+}
+
+pub fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into(),
@@ -2207,7 +2275,16 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 
 impl Focusable for Workspace {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor().focus_handle(cx)
+        if let Some((merge, _)) = &self.merge {
+            return merge.focus_handle(cx);
+        }
+        if let Some((clone, _)) = &self.clone {
+            return clone.focus_handle(cx);
+        }
+        match &self.start {
+            Some(start) => start.focus_handle(cx),
+            None => self.editor().focus_handle(cx),
+        }
     }
 }
 
@@ -2237,11 +2314,11 @@ impl Render for Workspace {
                     this.open_project(path, window, cx)
                 })
             }))
-            .on_action(cx.listener(|this, _: &CloseFolder, window, cx| {
-                this.tree = None;
-                this.reload_configurations(cx);
-                this.document_changed(window, cx);
-                this.emit(Event::ProjectChanged, &this.editor().clone(), window, cx);
+            .on_action(cx.listener(Self::close_project))
+            .on_action(cx.listener(Self::clone_project))
+            .on_action(cx.listener(Self::forget_recent))
+            .on_action(cx.listener(|this, action: &OpenRecent, window, cx| {
+                this.open_project(&action.path, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
                 this.save_by_hand(false, window, cx);
@@ -2298,6 +2375,8 @@ impl Render for Workspace {
                     this.run_selected(&RunSelected, window, cx)
                 }),
             )
+            .on_action(cx.listener(Self::restart_analysis))
+            .on_action(cx.listener(Self::toggle_analysis))
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::replace))
@@ -2316,9 +2395,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.with_changes_handled(this.all_editors(), window, cx, |_, _, cx| cx.quit());
             }))
-            .child(self.top_bar(window, cx))
-            .child(
-                div()
+            .map(|root| match (&self.start, framed) {
+                (None, _) => root.child(self.top_bar(window, cx)),
+                (Some(_), true) => root.child(self.start_title(window, cx)),
+                (Some(_), false) => root,
+            })
+            .child(match &self.start {
+                Some(start) => self.start_screen(start, window, cx).into_any_element(),
+                None => div()
                     .flex()
                     .flex_1()
                     .min_h_0()
@@ -2357,8 +2441,9 @@ impl Render for Workspace {
                             .children(self.dock(DockSide::Bottom, window, cx))
                             .children(self.drop_zones(cx)),
                     )
-                    .children(self.right_stripe(cx)),
-            )
+                    .children(self.right_stripe(cx))
+                    .into_any_element(),
+            })
             .when(self.shows_status_bar(cx), |root| {
                 root.child(self.status_bar(cx))
             })
@@ -2366,6 +2451,7 @@ impl Render for Workspace {
             .children(self.compare.as_ref().map(|(view, _)| view.clone()))
             .children(self.merge.as_ref().map(|(view, _)| view.clone()))
             .children(self.new_project.as_ref().map(|(view, _)| view.clone()))
+            .children(self.clone.as_ref().map(|(view, _)| view.clone()))
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.run_settings.as_ref().map(|(view, _)| view.clone()))
             .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))

@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::{
-    editor::Editor,
+    editor::{Editor, Severity},
     settings::{Preferences, Settings},
     theme,
 };
@@ -75,6 +75,15 @@ impl EditorLayout {
             self.text_bounds.left() + line.shaped.x_for_index(column) - self.scroll_left,
             self.row_top(row),
         ))
+    }
+
+    /// Il punto sta sui caratteri di una riga, non nello spazio che la segue.
+    pub fn is_over_text(&self, position: Point<Pixels>) -> bool {
+        let rows = f64::from((position.y - self.text_bounds.top()) / self.line_height);
+        let row = (self.scroll_top + rows).max(0.) as usize;
+        let line = (row.checked_sub(self.first_line)).and_then(|index| self.lines.get(index));
+        let x = position.x - self.text_bounds.left() + self.scroll_left;
+        self.text_bounds.contains(&position) && line.is_some_and(|line| x <= line.shaped.width())
     }
 
     fn row_top(&self, row: usize) -> Pixels {
@@ -239,28 +248,28 @@ fn prepaint(
     let style = window.text_style();
     let font_size = px(preferences.editor_font_size);
     // I pezzi di testo con il loro colore coprono tutta la riga, in ordine.
-    let shape_pieces = |text: String, pieces: &[(Range<usize>, Rgba)], marked: Range<usize>| {
+    // Dove le sottolineature si sovrappongono vale la prima; senza colore è quella dell'IME.
+    type Underline = (Range<usize>, Option<Rgba>);
+    let shape_pieces = |text: String, pieces: &[(Range<usize>, Rgba)], under: &[Underline]| {
         let mut runs = Vec::new();
         for (piece, color) in pieces {
-            let from = marked.start.clamp(piece.start, piece.end);
-            let to = marked.end.clamp(from, piece.end);
-            for (range, underlined) in [
-                (piece.start..from, false),
-                (from..to, true),
-                (to..piece.end, false),
-            ] {
-                if range.is_empty() {
-                    continue;
-                }
+            let edges = under.iter().flat_map(|(range, _)| [range.start, range.end]);
+            let inside = edges.filter(|edge| piece.start < *edge && *edge < piece.end);
+            let mut cuts: Vec<_> = inside.chain([piece.start, piece.end]).collect();
+            cuts.sort_unstable();
+            cuts.dedup();
+            for cut in cuts.windows(2) {
+                let (from, to) = (cut[0], cut[1]);
+                let line = (under.iter()).find(|(range, _)| range.start <= from && to <= range.end);
                 runs.push(TextRun {
-                    len: range.len(),
+                    len: to - from,
                     font: style.font(),
                     color: (*color).into(),
                     background_color: None,
-                    underline: underlined.then(|| UnderlineStyle {
-                        color: Some((*color).into()),
+                    underline: line.map(|(_, problem)| UnderlineStyle {
+                        color: Some(problem.unwrap_or(*color).into()),
                         thickness: px(1.),
-                        wavy: false,
+                        wavy: problem.is_some(),
                     }),
                     strikethrough: None,
                 });
@@ -272,7 +281,7 @@ fn prepaint(
     };
     let shape = |text: String, color: Rgba| {
         let whole = 0..text.len();
-        shape_pieces(text, &[(whole, color)], 0..0)
+        shape_pieces(text, &[(whole, color)], &[])
     };
 
     let current_match = editor.current_match().is_some();
@@ -301,18 +310,49 @@ fn prepaint(
 
     let first_line = editor.scroll_top as usize;
     let last_line = ((editor.scroll_top + rows).ceil() as usize).clamp(first_line + 1, line_count);
+    // Solo quelli che si vedono, con i più gravi davanti.
+    let visible_end = match last_line < line_count {
+        true => document.line_start(last_line),
+        false => document.len(),
+    };
+    let visible = document.line_start(first_line)..visible_end;
+    let mut problems: Vec<_> = (editor.diagnostics.iter())
+        .take_while(|found| found.range.start <= visible.end)
+        .filter(|found| found.range.end >= visible.start)
+        .collect();
+    problems.sort_by_key(|found| found.severity);
+    let problems: Vec<(Range<usize>, Rgba)> = (problems.into_iter())
+        .map(|found| {
+            let color = match found.severity {
+                Severity::Error => colors.error,
+                Severity::Warning => colors.conflict,
+                Severity::Info => colors.muted,
+            };
+            (found.range.clone(), color)
+        })
+        .collect();
     let lines: Vec<_> = (first_line..last_line)
         .zip(document.highlight(first_line..last_line))
         .map(|(row, tokens)| {
             let text = document.line_text(row);
             let display = DisplayLine::new(&text, preferences.tab_width);
             let start = document.line_start(row);
-            let marked = editor.marked.as_ref().and_then(|marked| {
-                let from = marked.start.max(start);
-                let to = marked.end.min(start + text.len());
+            let shown = |range: &Range<usize>| {
+                let from = range.start.max(start);
+                let to = range.end.min(start + text.len());
                 (from < to)
                     .then(|| display.to_display(from - start)..display.to_display(to - start))
-            });
+            };
+            let marked = editor
+                .marked
+                .iter()
+                .filter_map(|range| Some((shown(range)?, None)));
+            let mut under: Vec<Underline> = marked.collect();
+            under.extend(
+                problems
+                    .iter()
+                    .filter_map(|(range, color)| Some((shown(range)?, Some(*color)))),
+            );
             let mut pieces = Vec::with_capacity(tokens.len() * 2 + 1);
             let mut end = 0;
             for token in tokens {
@@ -324,7 +364,7 @@ fn prepaint(
             }
             pieces.push((end..display.text.len(), colors.text));
             VisibleLine {
-                shaped: shape_pieces(display.text.clone(), &pieces, marked.unwrap_or(0..0)),
+                shaped: shape_pieces(display.text.clone(), &pieces, &under),
                 display,
             }
         })

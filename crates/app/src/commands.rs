@@ -9,7 +9,7 @@ use gpui::{
     NoAction, OperatingSystem, actions,
 };
 
-use crate::{sdk::Kind, settings::Settings};
+use crate::{clone_project::Source, sdk::Kind, settings::Settings};
 
 actions!(
     editor,
@@ -19,6 +19,8 @@ actions!(
         DeleteWordLeft,
         DeleteWordRight,
         Complete,
+        NextProblem,
+        PreviousProblem,
         Newline,
         NewlineBelow,
         Indent,
@@ -65,6 +67,8 @@ actions!(
         ChooseRun,
         StopRun,
         EditRunConfigurations,
+        RestartAnalysis,
+        ToggleAnalysis,
         FocusEditor,
         Quit
     ]
@@ -113,6 +117,25 @@ pub struct MoveTool {
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct OpenFile {
+    pub path: std::path::PathBuf,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct CloneProject {
+    pub source: Source,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenRecent {
+    pub path: std::path::PathBuf,
+}
+
+/// Lo toglie dall'elenco dei recenti; i file restano.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ForgetProject {
     pub path: std::path::PathBuf,
 }
 
@@ -315,6 +338,16 @@ fn builtin() -> Vec<Command> {
         Box::new(OpenFolder),
     );
     add(
+        "file.clone",
+        "Clona da Git, GitHub o GitLab…",
+        "File",
+        None,
+        None,
+        Box::new(CloneProject {
+            source: Source::Git,
+        }),
+    );
+    add(
         "file.close-folder",
         "Chiudi progetto",
         "File",
@@ -470,6 +503,24 @@ fn builtin() -> Vec<Command> {
         mac_keys,
         Box::new(MoveLineDown),
     );
+    let (keys, mac_keys) = both("f2");
+    add(
+        "edit.next-problem",
+        "Errore successivo",
+        "Modifica",
+        keys,
+        mac_keys,
+        Box::new(NextProblem),
+    );
+    let (keys, mac_keys) = both("shift-f2");
+    add(
+        "edit.previous-problem",
+        "Errore precedente",
+        "Modifica",
+        keys,
+        mac_keys,
+        Box::new(PreviousProblem),
+    );
     add(
         "edit.complete",
         "Mostra i suggerimenti",
@@ -589,14 +640,20 @@ fn builtin() -> Vec<Command> {
         Box::new(ReplaceInProject),
     );
     add(
-        "view.search",
-        "Pannello Cerca",
-        "Vista",
-        Some("alt-3"),
-        Some("cmd-3"),
-        Box::new(ToggleTool {
-            id: crate::docks::SEARCH.into(),
-        }),
+        "code.restart",
+        "Riavvia l'analisi del codice",
+        "Codice",
+        None,
+        None,
+        Box::new(RestartAnalysis),
+    );
+    add(
+        "code.toggle",
+        "Attiva o disattiva l'analisi del codice",
+        "Codice",
+        None,
+        None,
+        Box::new(ToggleAnalysis),
     );
     add(
         "view.next-tab",
@@ -904,6 +961,7 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
             &[
                 "file.new-project",
                 "file.open-folder",
+                "file.clone",
                 "file.close-folder",
                 "file.detect-project",
                 "-",
@@ -945,8 +1003,13 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "edit.replace",
                 "edit.find-next",
                 "edit.find-previous",
+                "edit.next-problem",
+                "edit.previous-problem",
                 "search.project",
                 "search.replace",
+                "-",
+                "code.restart",
+                "code.toggle",
             ],
         ),
         (
@@ -971,7 +1034,6 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "view.previous-tab",
                 "-",
                 "view.project",
-                "view.search",
                 "view.run",
                 "view.terminal",
                 "terminal.new",

@@ -1,4 +1,5 @@
-//! Pannello Cerca: i risultati in tutto il progetto, raggruppati per file.
+//! La finestra "Trova nel progetto": i risultati raggruppati per file e, sotto, l'anteprima
+//! di quello scelto.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -7,24 +8,28 @@ use std::{
     time::Duration,
 };
 
-use developme_core::{Movement, Query, Replacement};
+use developme_core::{Document, Movement, Query, Replacement, read_file};
 use gpui::{
-    Context, Entity, EventEmitter, HighlightStyle, KeyDownEvent, PromptButton, PromptLevel,
-    ScrollStrategy, SharedString, StyledText, Subscription, Task, UniformListScrollHandle, Window,
-    div, prelude::*, px, uniform_list,
+    App, Bounds, ClickEvent, Context, Entity, EventEmitter, FontWeight, HighlightStyle,
+    KeyDownEvent, PromptButton, PromptLevel, ScrollStrategy, SharedString, StyledText,
+    Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
+    WindowDecorations, WindowKind, WindowOptions, div, prelude::*, px, relative, size,
+    uniform_list,
 };
 
 use crate::{
-    commands::{Indent, Move, Newline, Outdent, ReplaceInProject, SearchInProject},
-    docks::{SEARCH, hint},
+    commands::{Indent, Move, Newline, Outdent, Quit, ReplaceInProject, SearchInProject},
+    docks::hint,
+    editor::Editor,
     find_bar::{changed, occurrences},
+    frame,
     icons::{self, icon},
     local_history::MAX_FILE,
     project_search::{self, Hit, LABEL, MAX_RESULTS, Outcome, Plan, Progress, Scope, Target},
     search_input::{ROW, SearchChanged, SearchInput},
     settings::Settings,
     theme,
-    widgets::{button, icon_button},
+    widgets::{button, icon_button, primary_button},
     workspace::Workspace,
 };
 
@@ -32,15 +37,21 @@ use crate::{
 const PAUSE: Duration = Duration::from_millis(250);
 /// Testi diversi elencati prima di una sostituzione approssimata.
 const MAX_LISTED: usize = 30;
+const TITLE: &str = "Trova nel progetto";
+/// Righe lasciate sopra l'occorrenza nell'anteprima.
+const CONTEXT_ROWS: usize = 4;
 
 pub enum SearchPanelEvent {
     /// Chi conosce il progetto e i file aperti chiami [`SearchPanel::run`].
     Search,
     Open(PathBuf, Hit),
+    /// È cambiato il risultato scelto: serve il testo del suo file.
+    Preview(PathBuf, Hit),
     ReplaceOne(PathBuf, Hit),
     /// In un file o, con `None`, in tutto il progetto.
     Replace(Option<PathBuf>),
     Leave,
+    Quit,
 }
 
 enum Row {
@@ -60,6 +71,11 @@ pub struct SearchPanel {
     truncated: bool,
     large: usize,
     pub error: Option<String>,
+    /// L'esito dell'ultima sostituzione, e se è un problema.
+    notice: Option<(SharedString, bool)>,
+    preview: Entity<Editor>,
+    /// Falso se non c'è un risultato da mostrare.
+    previewing: bool,
     /// La ricerca in corso o in attesa. Lasciandola cadere si ferma anche in background.
     task: Option<Task<()>>,
     /// Una sostituzione sta scrivendo.
@@ -84,6 +100,9 @@ impl SearchPanel {
             truncated: false,
             large: 0,
             error: None,
+            notice: None,
+            preview: cx.new(|cx| Editor::new(Document::default(), cx)),
+            previewing: false,
             task: None,
             busy: false,
             _changed: changed,
@@ -99,6 +118,9 @@ impl SearchPanel {
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
+        // I risultati sono di un altro testo: Invio non deve aprirne uno.
+        self.selected = None;
+        self.notice = None;
         self.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             this.update(cx, |_, cx| cx.emit(SearchPanelEvent::Search))
@@ -115,8 +137,12 @@ impl SearchPanel {
         let query = self.input.read(cx).query();
         let (query, scope) = match query.and_then(|query| Ok((query, scope?))) {
             Ok((Some(query), scope)) => (query, scope),
-            Ok((None, _)) => return,
+            Ok((None, _)) => {
+                self.previewing = false;
+                return;
+            }
             Err(error) => {
+                self.previewing = false;
                 self.error = Some(error);
                 return;
             }
@@ -133,6 +159,9 @@ impl SearchPanel {
                 let progress: Vec<_> = std::iter::once(first).chain(more).collect();
                 let updated = this.update(cx, |this, cx| {
                     progress.into_iter().for_each(|part| this.add(part));
+                    if this.selected.is_none() {
+                        this.step(true, cx);
+                    }
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -156,6 +185,7 @@ impl SearchPanel {
                 self.truncated = truncated;
                 self.large = large;
                 self.task = None;
+                self.previewing &= self.hits > 0;
             }
         }
     }
@@ -213,10 +243,77 @@ impl SearchPanel {
             (Some(at), false) => (0..at).rev().find(|row| is_hit(*row)),
         };
         if let Some(row) = next {
-            self.selected = Some(row);
+            self.select(row, cx);
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
-            cx.notify();
         }
+    }
+
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        match self.rows.get(row) {
+            Some(Row::Hit(path, hit)) => {
+                cx.emit(SearchPanelEvent::Preview(path.clone(), hit.clone()));
+                self.selected = Some(row);
+                cx.notify();
+            }
+            // Dal nome del file si va alla sua prima occorrenza.
+            Some(Row::File(..)) => self.select(row + 1, cx),
+            None => {}
+        }
+    }
+
+    fn show_preview(
+        &mut self,
+        path: &Path,
+        text: &str,
+        hit: &Hit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let matches = (self.rows.iter())
+            .filter_map(|row| match row {
+                Row::Hit(file, hit) if file == path => Some(hit),
+                _ => None,
+            })
+            // Il file può essere cambiato dopo la ricerca.
+            .filter(|hit| text.get(hit.range.clone()) == Some(&hit.text))
+            .map(|hit| hit.range.clone())
+            .collect();
+        self.previewing = true;
+        self.preview.update(cx, |preview, cx| {
+            let same = preview.document.path() == Some(path) && preview.document.text() == text;
+            if !same {
+                preview.set_document(Document::preview(path, text), window, cx);
+            }
+            let range = locate(&preview.document, hit);
+            let line = preview.document.line_of(range.start);
+            preview.matches = matches;
+            preview.scroll_top = line.saturating_sub(CONTEXT_ROWS) as f64;
+            preview.scroll_left = px(0.);
+            preview.select(range, window, cx);
+        });
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn previewed(&self, cx: &App) -> Option<(PathBuf, String)> {
+        let document = &self.preview.read(cx).document;
+        let path = document.path().filter(|_| self.previewing)?;
+        Some((path.to_owned(), document.selected_text()))
+    }
+
+    pub fn focus(
+        &mut self,
+        replacing: bool,
+        selected: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        self.input.update(cx, |input, cx| {
+            input.replacing = replacing;
+            input.focus(selected, window, cx);
+        });
+        cx.notify();
     }
 
     fn activate(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -287,7 +384,12 @@ impl SearchPanel {
                     .cursor_pointer()
                     .when(self.selected == Some(index), |row| row.bg(colors.selection))
                     .hover(move |row| row.bg(colors.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate(index, cx)));
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        match event.click_count() {
+                            1 => this.select(index, cx),
+                            _ => this.activate(index, cx),
+                        }
+                    }));
                 let content = match &self.rows[index] {
                     Row::File(path, count) => {
                         let (source, tint) = icons::file_icon(path, colors);
@@ -342,7 +444,8 @@ impl SearchPanel {
 }
 
 impl Render for SearchPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let framed = frame::needs_frame(window);
         let colors = theme::colors(cx);
         let status = match &self.error {
             Some(error) => div().text_color(colors.error).child(error.clone()),
@@ -350,9 +453,20 @@ impl Render for SearchPanel {
         };
         let can_replace = self.input.read(cx).replacing && !self.busy && self.hits > 0;
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .bg(colors.panel)
+            .text_color(colors.text)
+            .text_size(px(cx.global::<Settings>().preferences().ui_font_size))
+            .on_action(cx.listener(|this, _: &SearchInProject, window, cx| {
+                this.focus(false, None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReplaceInProject, window, cx| {
+                this.focus(true, None, window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.emit(SearchPanelEvent::Quit)))
             .on_key_down(cx.listener(Self::key_down))
             .capture_action(cx.listener(Self::enter))
             .capture_action(cx.listener(|this, _: &Indent, window, cx| this.next_field(window, cx)))
@@ -365,11 +479,13 @@ impl Render for SearchPanel {
                     this.step(rows > 0, cx);
                 }
             }))
+            .when(framed, |root| root.child(title_bar(window, colors, cx)))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .px_2()
+                    .pt_2()
                     .pb_1()
                     .child(self.input.clone()),
             )
@@ -386,17 +502,7 @@ impl Render for SearchPanel {
                             .debug_selector(|| "search-status".into())
                             .flex_1()
                             .min_w_0(),
-                    )
-                    .when(can_replace, |line| {
-                        line.child(
-                            button("search-replace-all", "Sostituisci tutto…", colors)
-                                .debug_selector(|| "search-replace-all".into())
-                                .flex_none()
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SearchPanelEvent::Replace(None))
-                                })),
-                        )
-                    }),
+                    ),
             )
             .child(
                 uniform_list(
@@ -408,7 +514,129 @@ impl Render for SearchPanel {
                 .flex_1()
                 .min_h_0(),
             )
+            .when(self.previewing, |root| root.child(self.preview(cx)))
+            .child(self.footer(can_replace, cx))
+            .when(framed, |root| root.children(frame::resize_handles(window)))
     }
+}
+
+/// Dove il sistema non mette la sua.
+fn title_bar(
+    window: &Window,
+    colors: theme::Colors,
+    cx: &mut Context<SearchPanel>,
+) -> impl IntoElement + use<> {
+    let panel = cx.weak_entity();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(38.))
+        .pl_3()
+        .pr_2()
+        .border_b_1()
+        .border_color(colors.border)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(TITLE)
+        .child(frame::drag_area())
+        .child(frame::controls(window, colors, move |_, cx| {
+            panel
+                .update(cx, |_, cx| cx.emit(SearchPanelEvent::Leave))
+                .ok();
+        }))
+}
+
+impl SearchPanel {
+    /// Il file del risultato scelto, da leggere senza aprirlo.
+    fn preview(&self, cx: &App) -> impl IntoElement + use<> {
+        let colors = theme::colors(cx);
+        let path = self.preview.read(cx).document.path().unwrap_or(&self.root);
+        let (source, tint) = icons::file_icon(path, colors);
+        div()
+            .debug_selector(|| "search-preview".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h(relative(0.45))
+            .border_t_1()
+            .border_color(colors.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .h(ROW)
+                    .px_3()
+                    .child(icon(source, 16., tint))
+                    .child(div().min_w_0().truncate().child(self.relative(path))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(colors.background)
+                    .child(self.preview.clone()),
+            )
+    }
+
+    fn footer(&self, can_replace: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = theme::colors(cx);
+        let (text, color) = match &self.notice {
+            Some((text, true)) => (text.clone(), colors.error),
+            Some((text, false)) => (text.clone(), colors.text),
+            None => ("↑↓ scegli · Invio apri · Esc chiudi".into(), colors.muted),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(colors.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(color)
+                    .child(text),
+            )
+            .when(can_replace, |line| {
+                line.child(
+                    button("search-replace-all", "Sostituisci tutto…", colors)
+                        .debug_selector(|| "search-replace-all".into())
+                        .flex_none()
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(SearchPanelEvent::Replace(None))),
+                        ),
+                )
+            })
+            .when_some(self.selected, |line, row| {
+                line.child(
+                    primary_button("search-open", "Apri", colors)
+                        .debug_selector(|| "search-open".into())
+                        .flex_none()
+                        .on_click(cx.listener(move |this, _, _, cx| this.activate(row, cx))),
+                )
+            })
+    }
+}
+
+/// Dov'è ora l'occorrenza. Se il file è cambiato va bene lo stesso testo più vicino, o la
+/// stessa riga.
+fn locate(document: &Document, hit: &Hit) -> Range<usize> {
+    let text = document.text();
+    if text.get(hit.range.clone()) == Some(&hit.text) {
+        return hit.range.clone();
+    }
+    let same = text.match_indices(&hit.text);
+    let nearest = same.min_by_key(|(at, _)| at.abs_diff(hit.range.start));
+    let line = document.line_start((hit.line - 1).min(document.line_count() - 1));
+    nearest.map_or(line..line, |(at, found)| at..at + found.len())
 }
 
 fn skipped(large: usize) -> String {
@@ -446,15 +674,120 @@ impl Workspace {
     }
 
     fn open_search(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening_search.is_some() {
+            return;
+        }
         let selected = self.text_to_find(cx);
-        self.open_tool(SEARCH, window, cx);
-        let input = self.search.read(cx).input.clone();
-        input.update(cx, |input, cx| {
-            input.replacing = replacing;
-            input.focus(selected.as_deref(), window, cx);
+        self.close_overlays(window, cx);
+        let search = self.search.clone();
+        let shown = self.in_search_window(cx, |window, cx| {
+            window.activate_window();
+            search.update(cx, |search, cx| {
+                search.focus(replacing, selected.as_deref(), window, cx)
+            });
         });
-        // I file possono essere cambiati dall'ultima volta.
-        self.run_search(cx);
+        if shown.is_some() {
+            // I file possono essere cambiati dall'ultima volta.
+            self.run_search(cx);
+            return;
+        }
+        let mut bounds = Bounds::centered(None, size(px(900.), px(680.)), cx);
+        bounds.origin = window.bounds().center() - bounds.size.center();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(480.), px(360.))),
+            window_decorations: Some(WindowDecorations::Server),
+            titlebar: Some(TitlebarOptions {
+                title: Some(TITLE.into()),
+                ..TitlebarOptions::default()
+            }),
+            // Resta sopra l'editor, come in IntelliJ.
+            kind: WindowKind::Floating,
+            app_id: Some("fucina".into()),
+            ..WindowOptions::default()
+        };
+        let opening = cx.open_window(options, move |window, cx| {
+            window.set_window_title(TITLE);
+            search.update(cx, |search, cx| {
+                search.focus(replacing, selected.as_deref(), window, cx)
+            });
+            search
+        });
+        self.opening_search = Some(cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, cx| {
+                this.opening_search = None;
+                match opened {
+                    Ok(handle) => {
+                        this.search_window = Some(handle.into());
+                        this.run_search(cx);
+                    }
+                    Err(error) => {
+                        let text = format!("Impossibile aprire la finestra di ricerca: {error:#}");
+                        this.show(text, true, cx);
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// `None` se la finestra non è aperta.
+    fn in_search_window<R>(
+        &self,
+        cx: &mut App,
+        act: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let handle = self.search_window?;
+        handle.update(cx, |_, window, cx| act(window, cx)).ok()
+    }
+
+    pub fn remove_search_window(&mut self, cx: &mut App) {
+        self.in_search_window(cx, |window, _| window.remove_window());
+        self.search_window = None;
+    }
+
+    /// Torna all'editor.
+    fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_search_window(cx);
+        self.close_overlays(window, cx);
+        window.activate_window();
+    }
+
+    fn preview_hit(&mut self, path: &Path, hit: &Hit, cx: &mut Context<Self>) {
+        let real = project_search::real_path(path);
+        // Come nella ricerca, per i file aperti e non salvati vale il testo dell'editor.
+        let unsaved = self.all_editors().into_iter().find_map(|editor| {
+            let document = &editor.read(cx).document;
+            let open = document.path().filter(|_| document.is_modified())?;
+            (project_search::real_path(open) == real).then(|| document.text())
+        });
+        let text = unsaved.or_else(|| read_file(path).ok().flatten());
+        let search = self.search.clone();
+        self.in_search_window(cx, |window, cx| {
+            search.update(cx, |search, cx| match text {
+                Some(text) => search.show_preview(path, &text, hit, window, cx),
+                None => {
+                    search.previewing = false;
+                    cx.notify();
+                }
+            })
+        });
+    }
+
+    /// Un esito, nella barra di stato e nella finestra che la copre.
+    fn search_notice(
+        &mut self,
+        text: impl Into<SharedString>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.into();
+        self.show(text.clone(), is_error, cx);
+        self.search.update(cx, |search, cx| {
+            search.notice = Some((text, is_error));
+            cx.notify();
+        });
     }
 
     fn scope(&self, only: Option<PathBuf>, cx: &gpui::App) -> Result<Scope, String> {
@@ -500,7 +833,13 @@ impl Workspace {
                 }
             }
             SearchPanelEvent::Replace(only) => self.ask_replace(only.clone(), window, cx),
-            SearchPanelEvent::Leave => self.close_overlays(window, cx),
+            SearchPanelEvent::Preview(path, hit) => self.preview_hit(path, hit, cx),
+            SearchPanelEvent::Leave => self.leave_search(window, cx),
+            SearchPanelEvent::Quit => {
+                // Coprirebbe le domande sulle modifiche, che compaiono sull'editor.
+                self.leave_search(window, cx);
+                window.dispatch_action(Box::new(Quit), cx);
+            }
         }
     }
 
@@ -517,21 +856,12 @@ impl Workspace {
         let opened = self.tab_with_path(path, cx);
         let editor = self.editor().clone();
         if opened.is_none_or(|index| self.all_editors()[index] != editor) {
+            self.search_failed(format!("Impossibile aprire {}", path.display()), cx);
             return;
         }
+        self.leave_search(window, cx);
         editor.update(cx, |editor, cx| {
-            let text = editor.document.text();
-            let range = match text.get(hit.range.clone()) == Some(&hit.text) {
-                true => hit.range.clone(),
-                // Il file è cambiato: va bene lo stesso testo più vicino, o la stessa riga.
-                false => {
-                    let same = text.match_indices(&hit.text);
-                    let nearest = same.min_by_key(|(at, _)| at.abs_diff(hit.range.start));
-                    let line = (hit.line - 1).min(editor.document.line_count() - 1);
-                    let line = editor.document.line_start(line);
-                    nearest.map_or(line..line, |(at, found)| at..at + found.len())
-                }
-            };
+            let range = locate(&editor.document, hit);
             editor.select(range, window, cx);
         });
     }
@@ -556,7 +886,7 @@ impl Workspace {
             return;
         }
         self.prompting = true;
-        self.show("Conto le occorrenze da sostituire…", false, cx);
+        self.search_notice("Conto le occorrenze da sostituire…", false, cx);
         let fuzzy = self.search.read(cx).input.read(cx).options.fuzzy;
         cx.spawn_in(window, async move |this, cx| {
             let planning = cx.background_executor().spawn({
@@ -566,9 +896,10 @@ impl Workspace {
             let plan = planning.await;
             let answer = this.update_in(cx, |this, window, cx| {
                 if plan.count == 0 {
-                    this.show("Nulla da sostituire", false, cx);
+                    this.search_notice("Nulla da sostituire", false, cx);
                     return None;
                 }
+                this.search.update(cx, |search, _| search.notice = None);
                 if only.is_some() && !fuzzy {
                     return Some(None);
                 }
@@ -583,13 +914,12 @@ impl Workspace {
                     PromptButton::Cancel("Annulla".into()),
                 ];
                 let level = PromptLevel::Warning;
-                Some(Some(window.prompt(
-                    level,
-                    &title,
-                    Some(&detail),
-                    &buttons,
-                    cx,
-                )))
+                let ask = |window: &mut Window, cx: &mut App| {
+                    window.prompt(level, &title, Some(&detail), &buttons, cx)
+                };
+                // Nella finestra dell'editor resterebbe coperta.
+                let asked = this.in_search_window(cx, ask);
+                Some(Some(asked.unwrap_or_else(|| ask(window, cx))))
             });
             let confirmed = match answer {
                 Ok(Some(Some(answer))) => matches!(answer.await, Ok(0)),
@@ -615,7 +945,7 @@ impl Workspace {
         }
         if plan.count > MAX_RESULTS {
             detail.push(format!(
-                "Il pannello mostra solo i primi {MAX_RESULTS} risultati, ma verranno sostituiti \
+                "La finestra mostra solo i primi {MAX_RESULTS} risultati, ma verranno sostituiti \
                  tutti."
             ));
         }
@@ -718,6 +1048,6 @@ impl Workspace {
             parts.push(format!("e altri {more} file non cambiati"));
         }
         let text = SharedString::from(parts.join(" · "));
-        self.show(text, !outcome.problems.is_empty(), cx);
+        self.search_notice(text, !outcome.problems.is_empty(), cx);
     }
 }

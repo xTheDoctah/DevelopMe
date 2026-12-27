@@ -16,7 +16,7 @@ use crate::{
 
 impl Workspace {
     pub fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
-        let near = self.project(cx);
+        let near = self.neighbour_project(cx);
         self.close_overlays(window, cx);
         let view = cx.new(|cx| new_project::NewProject::new(near.as_deref(), cx));
         window.focus(&view.focus_handle(cx), cx);
@@ -91,6 +91,7 @@ impl Workspace {
         let items = vec![
             MenuItem::known("file.new-project", true, cx),
             MenuItem::known("file.open-folder", true, cx),
+            MenuItem::known("file.clone", true, cx),
             None,
             MenuItem::known("file.detect-project", open, cx),
             MenuItem::known("file.close-folder", open, cx),
