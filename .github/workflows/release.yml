@@ -61,6 +61,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --release --locked
+          test "$(target/release/fucina --version)" = "Fucina $VERSION"
           packaging/linux/package.sh "$VERSION"
 
       - name: Pacchetti per Windows
@@ -70,6 +71,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --locked
+          if ((& target/release/fucina.exe --version | Out-String).Trim() -ne "Fucina $env:VERSION") { throw "versione inattesa" }
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path target/release/fucina.exe, crates/app/assets/JetBrainsMono-OFL.txt `
             -DestinationPath "dist/fucina-$env:VERSION-windows-x64.zip"
@@ -82,6 +84,7 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          test "$(target/aarch64-apple-darwin/release/fucina --version)" = "Fucina $VERSION"
           packaging/macos/package.sh "$VERSION"
 
       - uses: actions/upload-artifact@v4

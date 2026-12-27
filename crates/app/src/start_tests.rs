@@ -18,6 +18,7 @@ fn project(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<std:
     workspace.read_with(cx, |workspace, cx| workspace.project(cx))
 }
 
+#[cfg(unix)]
 fn show_start(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.show_start(window, cx));
     cx.run_until_parked();

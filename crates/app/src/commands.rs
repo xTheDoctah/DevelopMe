@@ -70,7 +70,8 @@ actions!(
         RestartAnalysis,
         ToggleAnalysis,
         FocusEditor,
-        Quit
+        Quit,
+        CheckUpdates
     ]
 );
 
@@ -411,6 +412,14 @@ fn builtin() -> Vec<Command> {
         Some("ctrl-alt-s"),
         Some("cmd-,"),
         Box::new(OpenSettings),
+    );
+    add(
+        "app.update",
+        "Cerca aggiornamenti…",
+        "File",
+        None,
+        None,
+        Box::new(CheckUpdates),
     );
     add(
         "app.quit",
@@ -978,6 +987,7 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "file.close",
                 "-",
                 "app.settings",
+                "app.update",
                 "-",
                 "app.quit",
             ],

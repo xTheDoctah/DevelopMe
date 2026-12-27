@@ -51,7 +51,7 @@ enum Kind {
     Count(fn(&mut Preferences) -> &mut usize),
 }
 
-const OPTIONS: [PreferenceOption; 13] = [
+const OPTIONS: [PreferenceOption; 14] = [
     PreferenceOption {
         section: Section::General,
         id: "ui-font-size",
@@ -76,6 +76,13 @@ const OPTIONS: [PreferenceOption; 13] = [
         title: "Riapri l'ultimo progetto",
         detail: "All'avvio, con i file che erano aperti",
         kind: Kind::Toggle(|preferences| &mut preferences.reopen_project),
+    },
+    PreferenceOption {
+        section: Section::General,
+        id: "check-updates",
+        title: "Cerca aggiornamenti",
+        detail: "All'avvio e una volta al giorno, su GitHub. Installa solo se lo chiedi",
+        kind: Kind::Toggle(|preferences| &mut preferences.check_updates),
     },
     PreferenceOption {
         section: Section::General,

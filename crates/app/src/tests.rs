@@ -619,6 +619,14 @@ fn settings_file_edits_apply_when_saved(cx: &mut TestAppContext) {
     assert!(!preferences(cx).line_numbers);
 
     click("section-Generale", cx);
+    // Il pulsante è in fondo alla pagina, che scorre.
+    let position = cx.debug_bounds("status-bar").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
     click("open-settings-file", cx);
     cx.run_until_parked();
     let replace = |text: &str, cx: &mut VisualTestContext| {

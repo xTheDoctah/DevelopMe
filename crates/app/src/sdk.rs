@@ -395,8 +395,23 @@ pub fn wanted(
 
 // --- Versioni scaricabili ---
 
+/// L'impronta SHA-256 di un file.
+pub fn checksum(path: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        match io::Read::read(&mut file, &mut buffer)? {
+            0 => break,
+            count => hasher.update(&buffer[..count]),
+        }
+    }
+    let bytes = hasher.finalize();
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Attende la risposta: va chiamata in background.
-fn fetch(url: &str) -> Result<Value, String> {
+pub fn fetch(url: &str) -> Result<Value, String> {
     let output = process::run(&Process {
         program: "curl".into(),
         arguments: [
@@ -551,18 +566,7 @@ impl JdkRelease {
 
     fn unpack(&self, archive: &Path, unpacked: &Path, folder: &Path) -> Result<PathBuf, String> {
         let explain = |error: io::Error| format!("JDK non installato: {error}");
-        let mut hasher = Sha256::new();
-        let mut file = fs::File::open(archive).map_err(explain)?;
-        let mut buffer = vec![0; 1 << 20];
-        loop {
-            match io::Read::read(&mut file, &mut buffer).map_err(explain)? {
-                0 => break,
-                count => hasher.update(&buffer[..count]),
-            }
-        }
-        let checksum: String = (hasher.finalize().iter())
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let checksum = checksum(archive).map_err(explain)?;
         if !checksum.eq_ignore_ascii_case(&self.checksum) {
             return Err("JDK non installato: il file scaricato è danneggiato, riprova".into());
         }

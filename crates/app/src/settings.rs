@@ -39,6 +39,8 @@ pub struct Preferences {
     pub format_on_save: bool,
     pub reopen_project: bool,
     pub local_history: bool,
+    /// Una volta al giorno chiede a GitHub se c'è una nuova versione.
+    pub check_updates: bool,
     pub disabled_plugins: BTreeSet<String>,
     /// Ciò che ogni plugin ha chiesto di ricordare.
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
@@ -65,6 +67,7 @@ impl Default for Preferences {
             format_on_save: false,
             reopen_project: true,
             local_history: true,
+            check_updates: true,
             disabled_plugins: BTreeSet::new(),
             plugin_settings: BTreeMap::new(),
             keybindings: BTreeMap::new(),

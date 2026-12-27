@@ -400,6 +400,16 @@ nell'app con licenza [OFL](crates/app/assets/JetBrainsMono-OFL.txt); si cambia d
 Preferenze, temi caricati e sessione stanno nella cartella `developme`, il vecchio nome, dentro quella di
 configurazione del sistema (`~/.config` su Linux).
 
+## Aggiornamenti
+
+All'avvio e una volta al giorno Fucina chiede a GitHub se c'è una nuova versione, e lo dice nella
+barra di stato. Un clic la installa: scarica il pacchetto adatto, ne controlla l'impronta, prova che
+si avvii e solo allora sostituisce il programma. Si usa dal riavvio successivo. Dove Fucina è stata
+installata da `.deb` o `.rpm` il sistema chiede la password.
+
+«Cerca aggiornamenti…», nel menu File, controlla subito; il controllo automatico si spegne da
+Impostazioni, Generale. Una copia compilata dal codice si aggiorna da lì.
+
 ## Pacchetti
 
 I pacchetti si creano su GitHub, con il workflow «Release»:

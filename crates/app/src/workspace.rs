@@ -53,6 +53,7 @@ use crate::{
     terminal_panel::TerminalPanel,
     text_prompt::{TextPrompt, TextPromptEvent},
     theme,
+    updater::Updater,
     widgets::icon_button,
 };
 
@@ -119,6 +120,7 @@ pub struct Workspace {
     pub installing: Option<Installing>,
     /// I server che analizzano il codice.
     pub languages: Languages,
+    pub updater: Updater,
     pub plugins: PluginHost,
     /// I programmi con cui dialogano i plugin, per plugin e `callback`.
     pub conversations: BTreeMap<(String, String), (Conversation, Task<()>)>,
@@ -256,6 +258,7 @@ impl Workspace {
             formatters: formatter::system_folders(),
             installing: None,
             languages: Languages::default(),
+            updater: Updater::default(),
             plugins,
             conversations: BTreeMap::new(),
             history,
@@ -2059,7 +2062,7 @@ impl Workspace {
 
     pub fn shows_status_bar(&self, cx: &App) -> bool {
         let wanted = cx.global::<Settings>().preferences().status_bar && self.start.is_none();
-        wanted || self.message.is_some()
+        wanted || self.message.is_some() || self.update_status().is_some()
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2074,6 +2077,16 @@ impl Workspace {
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                     this.language_clicked(event.position(), window, cx)
                 }))
+                .child(text)
+        });
+        let update = self.update_status().map(|text| {
+            div()
+                .id("update")
+                .debug_selector(|| "update".into())
+                .flex_none()
+                .cursor_pointer()
+                .text_color(colors.accent)
+                .on_click(cx.listener(|this, _, window, cx| this.update_clicked(window, cx)))
                 .child(text)
         });
         let editor = self.editor().read(cx);
@@ -2112,6 +2125,7 @@ impl Workspace {
                     .child(message.text.clone()),
                 None => (div().flex_1().min_w_0().truncate()).child(problem.unwrap_or(path)),
             })
+            .children(update)
             // Il resto riguarda l'editor, che la prima schermata copre.
             .when(self.start.is_none(), |bar| {
                 bar.children(language)
@@ -2377,6 +2391,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(Self::restart_analysis))
             .on_action(cx.listener(Self::toggle_analysis))
+            .on_action(cx.listener(Self::check_updates))
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::replace))

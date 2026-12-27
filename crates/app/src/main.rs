@@ -65,6 +65,7 @@ mod terminal_panel;
 mod tests;
 mod text_prompt;
 mod theme;
+mod updater;
 mod widgets;
 mod workspace;
 
@@ -84,6 +85,14 @@ use workspace::Workspace;
 
 fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
+    // Serve anche all'aggiornamento, per provare che la nuova versione si avvii.
+    if path
+        .as_ref()
+        .is_some_and(|path| path.as_os_str() == "--version")
+    {
+        println!("Fucina {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     gpui_platform::application().run(move |cx: &mut App| {
         let font = include_bytes!("../assets/JetBrainsMono-Regular.otf");
         if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(font)]) {
@@ -113,7 +122,11 @@ fn main() {
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Workspace::new(path, plugins, window, cx))
+            cx.new(|cx| {
+                let mut workspace = Workspace::new(path, plugins, window, cx);
+                workspace.watch_updates(cx);
+                workspace
+            })
         });
         cx.spawn(async move |_| {
             if let Err(error) = opening.await {
