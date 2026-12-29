@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "conta-parole"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-sdk",
 ]
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "developme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "developme-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "icu_normalizer",
  "regex",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-claude"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
  "serde_json",
@@ -1326,7 +1326,7 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-docker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
 ]
@@ -1340,14 +1340,14 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
 ]
 
 [[package]]
 name = "developme-plugin-local-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
  "ignore",
@@ -1357,7 +1357,7 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-never-lost-again"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-sdk",
  "tempfile",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
  "serde_json",
@@ -1373,14 +1373,14 @@ dependencies = [
 
 [[package]]
 name = "developme-plugin-text-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
 ]
 
 [[package]]
 name = "developme-plugin-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "developme-plugin-api",
  "serde_json",
