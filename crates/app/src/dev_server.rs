@@ -256,7 +256,11 @@ async fn wait(
 
 #[cfg(test)]
 mod tests {
-    use std::{net::TcpListener, thread};
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread,
+    };
 
     use super::*;
 
@@ -304,15 +308,24 @@ mod tests {
         let server = thread::spawn(move || {
             for answer in ["HTTP/1.1 404 Not Found\r\n\r\n", "SSH-2.0"] {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0; 6];
-                stream.read_exact(&mut request).unwrap();
-                assert_eq!(&request, b"GET / ");
+                // Chiudendo con una richiesta letta a metà, la risposta potrebbe non arrivare.
+                let mut request = String::new();
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                while !request.ends_with("\r\n\r\n") {
+                    assert!(lines.read_line(&mut request).unwrap() > 0);
+                }
+                assert!(request.starts_with("GET / "));
                 stream.write_all(answer.as_bytes()).unwrap();
             }
         });
         assert_eq!(address.probe(), Reply::Ready);
         assert_eq!(address.probe(), Reply::Silent);
         server.join().unwrap();
-        assert_eq!(address.probe(), Reply::Nobody);
+        // Un processo che un'altra prova sta avviando può tenere aperta la porta per un attimo.
+        let start = Instant::now();
+        while address.probe() != Reply::Nobody {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }

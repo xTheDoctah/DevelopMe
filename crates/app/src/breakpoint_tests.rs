@@ -106,8 +106,13 @@ fn the_margin_and_the_command_toggle_breakpoints(cx: &mut TestAppContext) {
     });
     press("run.breakpoint", cx);
     assert_eq!(lines(&workspace, path, cx), [(1, true), (2, true)]);
-    click("menu-Esegui", cx);
-    click("item-run.breakpoint", cx);
+    // Su macOS i menu sono quelli del sistema.
+    if cfg!(target_os = "macos") {
+        press("run.breakpoint", cx);
+    } else {
+        click("menu-Esegui", cx);
+        click("item-run.breakpoint", cx);
+    }
     assert_eq!(lines(&workspace, path, cx), [(2, true)]);
 }
 
