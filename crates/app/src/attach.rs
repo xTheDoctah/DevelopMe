@@ -296,13 +296,18 @@ mod tests {
     fn own_programs_are_listed() {
         let mut child = std::process::Command::new("sleep");
         let mut child = child.arg("61").spawn().unwrap();
-        let all = processes();
-        let found = all.iter().find(|found| found.id == child.id());
         // Appena creato, il processo può non avere ancora il suo comando.
-        let found = found.cloned();
+        let start = std::time::Instant::now();
+        let (all, found) = loop {
+            let all = processes();
+            let found = all.iter().any(|found| found.id == child.id());
+            if found || start.elapsed() > std::time::Duration::from_secs(20) {
+                break (all, found);
+            }
+        };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(found.is_some());
+        assert!(found);
         assert!(!all.iter().any(|found| found.id == std::process::id()));
     }
 
