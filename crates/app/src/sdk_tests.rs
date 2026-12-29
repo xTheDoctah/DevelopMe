@@ -498,7 +498,7 @@ fn a_jdk_is_downloaded_from_a_new_project(cx: &mut TestAppContext) {
     wait_until(cx, |cx| is_opened(&workspace, &root, cx));
     let file = ProjectFile::load(&root).unwrap();
     assert_eq!((file.java.as_deref(), file.node), (Some("21.0.9"), None));
-    let home = folder.path().join("jdks/corretto-21.0.9.1.1");
+    let home = folder.path().join("jdks").join("corretto-21.0.9.1.1");
     let variables = workspace.read_with(cx, |workspace, _| {
         workspace.sdks.environment(&root, &root, "java").unwrap()
     });
@@ -757,7 +757,7 @@ fn versions_are_managed_in_the_settings(cx: &mut TestAppContext) {
         }
     }
 
-    let home = folder.path().join("fucina/node/v24.2.0");
+    let home = folder.path().join("fucina").join("node").join("v24.2.0");
     for (answer, exists) in [("Annulla", true), ("Elimina", false)] {
         click("sdk-action-Remove", cx);
         let (_, detail) = cx.pending_prompt().unwrap();
