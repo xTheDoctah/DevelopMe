@@ -467,6 +467,8 @@ mod tests {
                 root: root.clone(),
                 git: false,
                 sdks: Sdks::system(),
+                java: None,
+                node: None,
                 programs: Vec::new(),
             };
             let control = Control::detached();

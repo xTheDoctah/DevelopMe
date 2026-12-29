@@ -1461,25 +1461,18 @@ fn projects_are_created_and_recognized(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn programs_run_with_the_version_of_the_project(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
     cx.executor().allow_parking();
     let folder = temporary();
     let root = folder.path().join("progetto");
     fs::create_dir(&root).unwrap();
-    fs::write(root.join(".nvmrc"), "18\n").unwrap();
+    fs::write(root.join(".nvmrc"), "18.1.0\n").unwrap();
     fs::write(root.join("a.js"), "").unwrap();
-    let nvm = folder.path().join("nvm");
-    // Un nvm finto, che installa programmi capaci solo di dire la propria versione.
-    let install = "nvm() { d=$NVM_DIR/versions/node/v$2.1.0/bin; mkdir -p $d; \
-                   printf '#!/bin/sh\\necho versione $0' > $d/node; chmod +x $d/node; }\n";
-    fs::create_dir(&nvm).unwrap();
-    fs::write(nvm.join("nvm.sh"), install).unwrap();
-    fs::set_permissions(nvm.join("nvm.sh"), fs::Permissions::from_mode(0o644)).unwrap();
-
+    // Un servizio finto, con un Node capace solo di dire dove si trova.
+    let site = crate::sdk_tests::service();
     let config = temporary();
     let (workspace, cx) = open(Some(&root), all_plugins(), &config, cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.sdks.nvm = nvm;
+        workspace.sdks = crate::sdk_tests::sdks(folder.path(), &site);
         workspace.open_path(&root.join("a.js"), false, window, cx);
         workspace.run_file(
             &commands::RunFile {
@@ -1489,12 +1482,16 @@ fn programs_run_with_the_version_of_the_project(cx: &mut TestAppContext) {
             cx,
         );
     });
-    // Manca la 18: niente parte, e la prima proposta è scaricarla.
+    // Manca: niente parte, e la prima proposta è scaricarla.
     let message = workspace.read_with(cx, |workspace, _| workspace.message_text());
-    assert!(message.unwrap().contains(".nvmrc chiede Node 18"));
+    assert!(message.unwrap().contains(".nvmrc chiede Node 18.1.0"));
+    assert!(site.requests().is_empty(), "la rete non si usa da sola");
+    cx.simulate_keystrokes("enter");
+    crate::sdk_tests::ready(&workspace, cx);
+    // Dell'elenco è già scelta proprio quella.
     cx.simulate_keystrokes("enter");
     let devme = || fs::read_to_string(root.join(".devme")).unwrap_or_default();
-    wait_until(cx, |_| devme().contains(r#""node": "18""#));
+    wait_until(cx, |_| devme().contains(r#""node": "18.1.0""#));
 
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.run_file(

@@ -36,6 +36,8 @@ pub struct ProjectFile {
     pub node: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub java: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub npm: Option<String>,
     /// Ciò che questa versione non conosce resta nel file.
     #[serde(flatten)]
     pub other: Map<String, Value>,

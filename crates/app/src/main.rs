@@ -34,6 +34,7 @@ mod dev_server;
 mod diagnostic_tests;
 mod diff;
 mod docks;
+mod dropdown;
 mod editor;
 mod editor_element;
 mod external_plugins;
@@ -84,6 +85,12 @@ mod run;
 mod run_settings;
 mod sdk;
 mod sdk_actions;
+mod sdk_catalog;
+mod sdk_dialog;
+mod sdk_page;
+mod sdk_store;
+#[cfg(test)]
+mod sdk_tests;
 mod search_input;
 mod search_panel;
 #[cfg(test)]

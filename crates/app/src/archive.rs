@@ -426,16 +426,21 @@ pub mod tests {
         bytes
     }
 
-    /// Nome, tipo, permessi e contenuto di ogni voce.
+    /// Nome, tipo, permessi e contenuto di ogni voce, che per un collegamento è dove porta.
     pub fn tar(entries: &[(&str, u8, usize, &str)]) -> Vec<u8> {
         let mut bytes = Vec::new();
         for (name, kind, mode, content) in entries {
             let mut header = [0; BLOCK];
+            let (link, content) = match kind {
+                b'2' => (*content, ""),
+                _ => ("", *content),
+            };
+            header[157..157 + link.len()].copy_from_slice(link.as_bytes());
             header[..name.len()].copy_from_slice(name.as_bytes());
             header[100..107].copy_from_slice(format!("{mode:07o}").as_bytes());
             header[124..135].copy_from_slice(format!("{:011o}", content.len()).as_bytes());
             header[156] = *kind;
-            header[257..263].copy_from_slice(b"ustar\0");
+            header[257..265].copy_from_slice(b"ustar\x0000");
             header[148..156].copy_from_slice(b"        ");
             let sum: usize = header.iter().map(|byte| usize::from(*byte)).sum();
             header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());

@@ -13,7 +13,7 @@ use crate::{
     initializr::{BOOT, Dependency, JAVA},
     java_template::{Build, DEFAULT_RELEASE},
     new_project::{
-        ADVANCED, ARTIFACT, BUILD, DSL, GIT, GROUP, Generator, INSTALL, Item, JDK, NAME,
+        ADVANCED, ARTIFACT, BUILD, DSL, GIT, GROUP, Generator, INSTALL, Item, JDK, NAME, NODE,
         NewProject, PACKAGE, PLACE, REPLACE, Row, SEARCH, SOURCE, Service, TITLE,
     },
     sdk::major,
@@ -41,18 +41,19 @@ fn label(item: Item) -> &'static str {
         Item::Choice("language") => "Linguaggio",
         Item::Choice("bootVersion") => "Spring Boot",
         Item::Choice("packaging") => "Pacchetto",
-        Item::Choice("javaVersion") => "Java",
         Item::Choice("configurationFileFormat") => "File di configurazione",
         Item::Choice("style") => "Fogli di stile",
         Item::Choice(BUILD) => "Sistema di build",
         Item::Choice(DSL) => "DSL di Gradle",
-        Item::Choice(JDK) => "JDK",
         Item::Choice("python-tool") => "Ambiente e strumento",
         Item::Choice("javascript-with" | "typescript-with") => "Tipo di progetto",
         Item::Choice("crate") => "Tipo di progetto",
         Item::Choice("angular-with") => "Da cosa partire",
         Item::Choice("react-script" | "vue-script" | "svelte-script") => "Linguaggio",
         Item::Choice(id) => id,
+        Item::Menu(NODE) => "Node",
+        Item::Menu(JAVA) => "Java",
+        Item::Menu(_) => "JDK",
         Item::Switch("routing") => "Routing",
         Item::Switch("ssr") => "Rendering sul server (SSR)",
         Item::Switch("tests") => "File per i test",
@@ -65,8 +66,8 @@ fn label(item: Item) -> &'static str {
     }
 }
 
-/// Le versioni, che possono essere tante: restano un elenco compatto.
-const LISTS: [&str; 3] = [BOOT, JAVA, JDK];
+/// Le scelte che possono essere tante: restano un elenco compatto.
+const LISTS: [&str; 1] = [BOOT];
 
 fn muted(text: impl Into<SharedString>, colors: Colors) -> Div {
     div().text_color(colors.muted).child(text.into())
@@ -197,6 +198,7 @@ impl NewProject {
                         .children(buttons),
                 )
             }
+            Item::Menu(id) => column().child(title()).child(self.menus[id].clone()),
             Item::Switch(id) => {
                 let switch = &self.switches[id];
                 column().child(
@@ -402,8 +404,6 @@ impl NewProject {
                     Build::Gradle { .. } => "Servono Java e Gradle".to_owned(),
                 };
                 notes.push(muted(detail, colors));
-                let missing = self.missing_jdk(self.value(JDK));
-                notes.extend(missing.map(|text| muted(text, colors)));
             }
             Generator::User(template) => {
                 let text = match template.replace.as_str() {

@@ -3,15 +3,16 @@
 use std::{fs, path::Path};
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Keystroke, MouseButton,
-    PathPromptOptions, PromptButton, PromptLevel, SharedString, Subscription, Window, div,
-    prelude::*, px, relative,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Keystroke,
+    MouseButton, PathPromptOptions, PromptButton, PromptLevel, SharedString, Subscription, Window,
+    div, prelude::*, px, relative,
 };
 
 use crate::{
     commands,
     external_plugins::Candidate,
     icons,
+    sdk_page::SdkPage,
     settings::{ImportTarget, Preferences, Settings},
     theme::{self, Colors, Theme},
     widgets::{button, checkbox, icon_button, popup},
@@ -24,6 +25,7 @@ enum Section {
     Themes,
     Keybindings,
     Plugins,
+    Sdks,
 }
 
 /// Le parti che la prima schermata mostra al suo interno.
@@ -182,6 +184,8 @@ pub struct SettingsView {
     page: Option<Page>,
     /// Un plugin esterno che aspetta il consenso dell'utente.
     pub candidate: Option<Candidate>,
+    /// Le versioni di Java, Node e npm. Assente nella prima schermata.
+    pub sdks: Option<Entity<SdkPage>>,
     /// Esito dell'ultima operazione; `true` se è un errore.
     pub message: Option<(SharedString, bool)>,
 }
@@ -198,6 +202,7 @@ impl SettingsView {
             page: None,
             recording: None,
             candidate: None,
+            sdks: None,
             message,
         }
     }
@@ -208,6 +213,15 @@ impl SettingsView {
             message: None,
             ..Self::new(cx)
         }
+    }
+
+    /// Mostra la pagina delle versioni, con il cursore nell'elenco.
+    pub fn show_sdks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = Section::Sdks;
+        if let Some(page) = &self.sdks {
+            window.focus(&page.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     pub fn report(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
@@ -571,10 +585,15 @@ impl SettingsView {
                 button.bg(colors.selection)
             })
             .hover(move |button| button.bg(colors.hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.section = section;
                 this.recording = None;
                 this.message = None;
+                // Un controllo che non si vede più non riceverebbe i tasti.
+                match section {
+                    Section::Sdks => this.show_sdks(window, cx),
+                    _ => window.focus(&this.focus, cx),
+                }
                 cx.notify();
             }))
             .child(title)
@@ -782,6 +801,7 @@ impl Render for SettingsView {
             (Section::Themes, "Temi"),
             (Section::Keybindings, "Scorciatoie"),
             (Section::Plugins, "Plugin"),
+            (Section::Sdks, "SDK"),
         ]
         .map(|(section, title)| self.section_button(section, title, colors, cx));
         let content = match self.section {
@@ -790,6 +810,10 @@ impl Render for SettingsView {
             Section::Plugins => self.plugins(colors, cx),
             Section::Themes => self.themes(colors, cx).into_any_element(),
             Section::Keybindings => self.keybindings(colors, cx).into_any_element(),
+            Section::Sdks => div()
+                .size_full()
+                .children(self.sdks.clone())
+                .into_any_element(),
         };
         div()
             .absolute()

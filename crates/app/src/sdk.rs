@@ -1,5 +1,6 @@
-//! Le versioni di Node e di Java: quelle installate, quella voluta dal progetto e il
-//! download delle altre. Node si installa con nvm, i JDK arrivano da Eclipse Temurin.
+//! Le versioni di Java, di Node e di npm: quelle installate, quella predefinita e quella voluta
+//! dal progetto. Quelle da scaricare sono in [`crate::sdk_catalog`], il download in
+//! [`crate::sdk_store`].
 
 use std::{
     env, fs, io,
@@ -7,25 +8,49 @@ use std::{
 };
 
 use developme_plugin_api::Process;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{js_debug, process, project::ProjectFile};
+use crate::{
+    creation::Control,
+    js_debug, process,
+    project::ProjectFile,
+    sdk_catalog::Sites,
+    sdk_store,
+    settings::{read_json, write_json},
+};
 
 /// Usare ciò che c'è nel sistema, anche se un altro file del progetto chiede altro.
 pub const SYSTEM: &str = "system";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Chi chiede una versione, quando non è un file del progetto.
+pub const DEFAULT: &str = "La scelta predefinita";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
-    Node,
     Java,
+    Node,
+    Npm,
 }
+
+pub const KINDS: [Kind; 3] = [Kind::Java, Kind::Node, Kind::Npm];
 
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
             Self::Node => "Node",
             Self::Java => "Java",
+            Self::Npm => "npm",
+        }
+    }
+
+    /// Ciò che si scarica: per Java non basta poter eseguire i programmi.
+    pub fn package(self) -> &'static str {
+        match self {
+            Self::Java => "JDK",
+            other => other.title(),
         }
     }
 
@@ -46,6 +71,7 @@ impl Kind {
         let name = match self {
             Self::Node => "node",
             Self::Java => "java",
+            Self::Npm => "npm",
         };
         format!("{name}{}", env::consts::EXE_SUFFIX)
     }
@@ -54,15 +80,63 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
     pub version: String,
-    /// Da dove viene, da mostrare all'utente.
+    /// Il distributore, o da dove viene, da mostrare all'utente.
     pub source: String,
-    /// `JAVA_HOME`, o la cartella della versione di Node.
+    /// `JAVA_HOME`, o la cartella della versione di Node o di npm.
     pub home: PathBuf,
 }
 
-impl Installed {
-    fn programs(&self, kind: Kind) -> PathBuf {
+/// Una versione che non sta nelle cartelle dove si cerca.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Added {
+    pub kind: Kind,
+    pub version: String,
+    pub source: String,
+    pub home: PathBuf,
+}
+
+/// Contenuto di `sdks.json`: le scelte che valgono per tutti i progetti. Si rilegge ogni volta,
+/// perché chi esegue i programmi ha copie diverse di [`Sdks`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Registry {
+    java: Option<String>,
+    node: Option<String>,
+    npm: Option<String>,
+    pub added: Vec<Added>,
+}
+
+impl Registry {
+    /// La versione predefinita. `None` lascia usare quella del sistema.
+    pub fn chosen(&self, kind: Kind) -> Option<&str> {
         match kind {
+            Kind::Java => self.java.as_deref(),
+            Kind::Node => self.node.as_deref(),
+            Kind::Npm => self.npm.as_deref(),
+        }
+    }
+
+    pub fn set_default(&mut self, kind: Kind, version: Option<String>) {
+        match kind {
+            Kind::Java => self.java = version,
+            Kind::Node => self.node = version,
+            Kind::Npm => self.npm = version,
+        }
+    }
+}
+
+impl Installed {
+    /// Quella di Java dice anche il distributore, che non sempre basta la versione a distinguere.
+    pub fn name(&self) -> String {
+        match self.source.as_str() {
+            "" => self.version.clone(),
+            source => format!("{} · {source}", self.version),
+        }
+    }
+
+    pub fn programs(&self, kind: Kind) -> PathBuf {
+        match kind {
+            Kind::Npm => self.home.join(sdk_store::SHIMS),
             // Su Windows Node non ha una cartella `bin`.
             Kind::Node if cfg!(windows) => self.home.clone(),
             _ => self.home.join("bin"),
@@ -86,6 +160,44 @@ pub struct Sdks {
     pub jdks: Vec<PathBuf>,
     /// Dove si scarica js-debug.
     pub js_debug: PathBuf,
+    /// La cartella di Fucina, con le versioni di Node e di npm scaricate e `sdks.json`.
+    pub own: PathBuf,
+    /// Da dove si scarica.
+    pub sites: Sites,
+}
+
+/// Il nome del distributore, che nei JDK è quello della società.
+fn distributor(implementor: &str) -> &str {
+    match implementor {
+        "Eclipse Adoptium" => "Eclipse Temurin",
+        "Amazon.com Inc." => "Amazon Corretto",
+        "Azul Systems, Inc." => "Azul Zulu",
+        other => other,
+    }
+}
+
+/// Il distributore come si scrive davanti a una versione: `corretto-21.0.2`.
+fn prefix(source: &str) -> String {
+    let word = match source {
+        "Eclipse Temurin" => "temurin",
+        "Amazon Corretto" => "corretto",
+        "Azul Zulu" => "zulu",
+        other => other.split_whitespace().next().unwrap_or_default(),
+    };
+    let plain = word.chars().filter(char::is_ascii_alphabetic);
+    plain.collect::<String>().to_ascii_lowercase()
+}
+
+/// Separa il distributore, se c'è, dalla versione.
+pub fn split_prefix(version: &str) -> (&str, &str) {
+    match version.split_once('-') {
+        Some((prefix, rest))
+            if !prefix.is_empty() && prefix.chars().all(|ch| ch.is_ascii_alphabetic()) =>
+        {
+            (prefix, rest)
+        }
+        _ => ("", version),
+    }
 }
 
 pub fn numbers(version: &str) -> Vec<u64> {
@@ -95,7 +207,7 @@ pub fn numbers(version: &str) -> Vec<u64> {
 
 /// La parte che identifica una generazione: `8` anche per il vecchio `1.8.0`.
 pub fn major(version: &str) -> Option<u64> {
-    match numbers(version).as_slice() {
+    match numbers(split_prefix(version).1).as_slice() {
         [1, minor, ..] => Some(*minor),
         [major, ..] => Some(*major),
         [] => None,
@@ -103,7 +215,7 @@ pub fn major(version: &str) -> Option<u64> {
 }
 
 /// Un nome che può finire in un percorso o come argomento di un programma.
-fn is_plain(name: &str) -> bool {
+pub fn is_plain(name: &str) -> bool {
     let plain = |ch: char| ch.is_ascii_alphanumeric() || "._-+/*".contains(ch);
     !name.is_empty()
         && name.chars().all(plain)
@@ -114,6 +226,14 @@ fn is_plain(name: &str) -> bool {
 /// `20` trova la più recente delle 20. Con `lenient`, se manca la versione esatta va
 /// bene un'altra della stessa generazione.
 fn find(installed: &[Installed], version: &str, lenient: bool) -> Option<Installed> {
+    let (vendor, version) = split_prefix(version);
+    if !vendor.is_empty() {
+        let same = installed.iter().filter(|sdk| prefix(&sdk.source) == vendor);
+        let same: Vec<_> = same.cloned().collect();
+        // Di un altro distributore solo se non c'è niente di meglio.
+        return find(&same, version, false)
+            .or_else(|| lenient.then(|| find(installed, version, true))?);
+    }
     let wanted = numbers(version);
     if wanted.is_empty() {
         return None;
@@ -157,12 +277,69 @@ impl Sdks {
             nvm: nvm.unwrap_or_else(|| home.join(".nvm")),
             jdks,
             js_debug: js_debug::folder(),
+            own: own_folder(),
+            sites: Sites::default(),
         }
     }
 
-    pub fn has_nvm(&self) -> bool {
-        let program = if cfg!(windows) { "nvm.exe" } else { "nvm.sh" };
-        self.nvm.join(program).is_file()
+    // --- Le scelte per tutti i progetti ---
+
+    fn registry_file(&self) -> PathBuf {
+        self.own.join("sdks.json")
+    }
+
+    /// Un file illeggibile vale come vuoto, ma non si sovrascrive.
+    pub fn registry(&self) -> Registry {
+        read_json(&self.registry_file())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn change(&self, change: impl FnOnce(&mut Registry)) -> Result<(), String> {
+        let path = self.registry_file();
+        let read = read_json::<Registry>(&path);
+        let mut registry = read
+            .map_err(|error| format!("{}: {error}", path.display()))?
+            .unwrap_or_default();
+        change(&mut registry);
+        write_json(&path, &registry)
+    }
+
+    /// Ricorda una versione che non sta nelle cartelle dove si cerca.
+    pub fn add(&self, kind: Kind, sdk: &Installed) -> Result<(), String> {
+        if self.installed(kind).iter().any(|one| one.home == sdk.home) {
+            return Ok(());
+        }
+        self.change(|registry| {
+            registry.added.push(Added {
+                kind,
+                version: sdk.version.clone(),
+                source: sdk.source.clone(),
+                home: sdk.home.clone(),
+            })
+        })
+    }
+
+    /// Dove si scarica, se l'utente non dice altro.
+    pub fn place(&self, kind: Kind) -> PathBuf {
+        match kind {
+            Kind::Java => (self.jdks.first().cloned()).unwrap_or_else(|| self.own.join("jdk")),
+            Kind::Node => self.own.join("node"),
+            Kind::Npm => self.own.join("npm"),
+        }
+    }
+
+    /// Come indicare `sdk` in `.devme` o come predefinito: con il distributore solo se serve a
+    /// distinguerlo.
+    pub fn choice(&self, kind: Kind, sdk: &Installed) -> String {
+        let installed = self.installed(kind);
+        let twin = |one: &Installed| one.version == sdk.version && one.source != sdk.source;
+        let prefix = prefix(&sdk.source);
+        match kind == Kind::Java && !prefix.is_empty() && installed.iter().any(twin) {
+            true => format!("{prefix}-{}", sdk.version),
+            false => sdk.version.clone(),
+        }
     }
 
     /// Dalla più recente.
@@ -170,59 +347,132 @@ impl Sdks {
         let mut found = match kind {
             Kind::Node => self.nodes(),
             Kind::Java => self.javas(),
+            Kind::Npm => self.npms(),
         };
         found.sort_by_key(|sdk| std::cmp::Reverse(numbers(&sdk.version)));
         found
     }
 
+    fn added(&self, kind: Kind) -> impl Iterator<Item = Installed> + use<> {
+        let added = self.registry().added.into_iter();
+        added.filter(move |one| one.kind == kind).map(|one| {
+            let Added {
+                version,
+                source,
+                home,
+                ..
+            } = one;
+            Installed {
+                version,
+                source,
+                home,
+            }
+        })
+    }
+
     fn nodes(&self) -> Vec<Installed> {
-        let folder = match cfg!(windows) {
+        let nvm = match cfg!(windows) {
             true => self.nvm.clone(),
             false => self.nvm.join("versions/node"),
         };
-        folders(&folder)
+        let mut found = Vec::new();
+        for (folder, source) in [(nvm, "nvm"), (self.place(Kind::Node), "Fucina")] {
+            for home in folders(&folder) {
+                let name = home.file_name().and_then(|name| name.to_str());
+                if let Some(version) = name.and_then(|name| name.strip_prefix('v')) {
+                    found.push(Installed {
+                        version: version.to_owned(),
+                        source: source.into(),
+                        home,
+                    });
+                }
+            }
+        }
+        for one in self.added(Kind::Node) {
+            if !found.iter().any(|known| known.home == one.home) {
+                found.push(one);
+            }
+        }
+        let program = Kind::Node.program();
+        found.retain(|sdk| sdk.programs(Kind::Node).join(&program).is_file());
+        found
+    }
+
+    fn npms(&self) -> Vec<Installed> {
+        folders(&self.place(Kind::Npm))
+            .filter(|home| home.join(sdk_store::NPM).is_file())
             .filter_map(|home| {
-                let version = home.file_name()?.to_str()?.strip_prefix('v')?.to_owned();
-                let sdk = Installed {
+                let version = home.file_name()?.to_str()?.to_owned();
+                numbers(&version).first()?;
+                Some(Installed {
                     version,
-                    source: "nvm".into(),
+                    source: "Fucina".into(),
                     home,
-                };
-                let program = sdk.programs(Kind::Node).join(Kind::Node.program());
-                program.is_file().then_some(sdk)
+                })
             })
             .collect()
     }
 
     fn javas(&self) -> Vec<Installed> {
-        let mut found: Vec<Installed> = Vec::new();
-        for folder in self.jdks.iter().flat_map(|folder| folders(folder)) {
-            let inside = folder.join("Contents/Home");
-            let home = if inside.is_dir() { inside } else { folder };
-            // Senza il compilatore è solo un JRE. I collegamenti ripetono altre cartelle.
-            let compiler = format!("bin/javac{}", env::consts::EXE_SUFFIX);
-            let (true, Ok(real)) = (home.join(compiler).is_file(), fs::canonicalize(&home)) else {
-                continue;
-            };
-            let known =
-                |sdk: &Installed| fs::canonicalize(&sdk.home).is_ok_and(|home| home == real);
-            if found.iter().any(known) {
-                continue;
-            }
-            let release = fs::read_to_string(home.join("release")).unwrap_or_default();
-            let field = |name: &str| {
-                let value = release.lines().find_map(|line| line.strip_prefix(name))?;
-                Some(value.strip_prefix('=')?.trim_matches('"').to_owned())
-            };
-            if let Some(version) = field("JAVA_VERSION") {
-                found.push(Installed {
-                    version,
-                    source: field("IMPLEMENTOR").unwrap_or_default(),
-                    home,
-                });
+        let mut found: Vec<(PathBuf, Installed)> = Vec::new();
+        let scanned = self.jdks.iter().flat_map(|folder| folders(folder));
+        let added = self.added(Kind::Java).map(|one| one.home);
+        for folder in scanned.chain(added) {
+            // I collegamenti ripetono altre cartelle.
+            if let Some(sdk) = jdk_at(&folder)
+                && let Ok(real) = fs::canonicalize(&sdk.home)
+                && !found.iter().any(|(known, _)| *known == real)
+            {
+                found.push((real, sdk));
             }
         }
-        found
+        found.into_iter().map(|(_, sdk)| sdk).collect()
+    }
+
+    /// Quella che il sistema userebbe da solo. Può eseguire il programma: va chiamata in
+    /// background.
+    pub fn system_version(&self, kind: Kind) -> Option<Installed> {
+        let program = path_program(&kind.program())?;
+        let real = fs::canonicalize(&program).ok()?;
+        let source = "sistema".to_owned();
+        match kind {
+            Kind::Java => {
+                // Su macOS `/usr/bin/java`, senza un JDK, apre una finestra: non si esegue.
+                let home = real.parent()?.parent()?;
+                let version = release_field(home, "JAVA_VERSION")?;
+                Some(Installed {
+                    version,
+                    source: format!("{}, {source}", jdk_source(home)),
+                    home: home.to_owned(),
+                })
+            }
+            Kind::Node => Some(Installed {
+                version: node_version(&program)?,
+                source,
+                home: program.parent()?.to_owned(),
+            }),
+            Kind::Npm => None,
+        }
+    }
+
+    /// La versione di npm inclusa in `node`, o in quello del sistema.
+    pub fn bundled_npm(&self, node: Option<&Installed>) -> Option<String> {
+        let folder = match node {
+            Some(node) if cfg!(windows) => node.home.join("node_modules/npm"),
+            Some(node) => node.home.join("lib/node_modules/npm"),
+            None => {
+                let name = if cfg!(windows) { "npm.cmd" } else { "npm" };
+                let program = fs::canonicalize(path_program(name)?).ok()?;
+                match cfg!(windows) {
+                    true => program.parent()?.join("node_modules/npm"),
+                    // Di solito è un collegamento a `npm/bin/npm-cli.js`.
+                    false => program.parent()?.parent()?.to_owned(),
+                }
+            }
+        };
+        let package: Value = read_json(&folder.join("package.json")).ok()??;
+        let is_npm = package["name"] == "npm";
+        is_npm.then(|| Some(package["version"].as_str()?.to_owned()))?
     }
 
     /// Segue gli alias di nvm, come `default` e `lts/*`, fino a una versione.
@@ -248,6 +498,46 @@ impl Sdks {
         }
     }
 
+    /// Quella che vale per un progetto: la sua scelta, poi i suoi file, poi la predefinita.
+    pub fn used(
+        &self,
+        kind: Kind,
+        file: &ProjectFile,
+        root: &Path,
+        directory: &Path,
+    ) -> Result<Used, Missing> {
+        let Some((version, file)) = self.wanted(kind, file, root, directory) else {
+            return Ok(Used::Unspecified);
+        };
+        if version == SYSTEM {
+            return Ok(Used::System);
+        }
+        let lenient = kind == Kind::Java || [crate::project::FILE, DEFAULT].contains(&file);
+        let found = match kind {
+            Kind::Node => self.find_node(&version, lenient),
+            // npm si sceglie apposta: un'altra versione non va bene.
+            Kind::Npm => find(&self.installed(kind), &version, false),
+            Kind::Java => find(&self.installed(kind), &version, lenient),
+        };
+        found.map(Used::Version).ok_or(Missing {
+            kind,
+            version,
+            file,
+        })
+    }
+
+    /// La versione voluta e chi la chiede.
+    pub fn wanted(
+        &self,
+        kind: Kind,
+        file: &ProjectFile,
+        root: &Path,
+        directory: &Path,
+    ) -> Option<(String, &'static str)> {
+        wanted(kind, file, root, directory)
+            .or_else(|| Some((self.registry().chosen(kind)?.to_owned(), DEFAULT)))
+    }
+
     /// Le variabili per eseguire `command`: `PATH` e, per Java, `JAVA_HOME`. Se il
     /// progetto non chiede nulla resta ciò che c'è nel sistema.
     pub fn environment(
@@ -257,34 +547,40 @@ impl Sdks {
         command: &str,
     ) -> Result<Vec<(String, String)>, Missing> {
         let file = ProjectFile::load(root).unwrap_or_default();
+        self.environment_for(&file, root, directory, command)
+    }
+
+    /// Come [`Sdks::environment`], con le scelte di `file` invece di quelle scritte nel progetto.
+    pub fn environment_for(
+        &self,
+        file: &ProjectFile,
+        root: &Path,
+        directory: &Path,
+        command: &str,
+    ) -> Result<Vec<(String, String)>, Missing> {
         let needed = Kind::of(command);
         let mut programs = Vec::new();
         let mut variables = Vec::new();
-        for kind in [Kind::Node, Kind::Java] {
-            let sdk = match wanted(kind, &file, root, directory) {
-                Some((version, _)) if version == SYSTEM => None,
-                Some((version, file)) => {
-                    let lenient = file == crate::project::FILE || kind == Kind::Java;
-                    let found = match kind {
-                        Kind::Node => self.find_node(&version, lenient),
-                        Kind::Java => find(&self.installed(kind), &version, lenient),
-                    };
-                    if found.is_none() && needed == Some(kind) {
-                        return Err(Missing {
-                            kind,
-                            version,
-                            file,
-                        });
-                    }
-                    found
-                }
+        // npm davanti a Node, che ha il suo nella stessa cartella.
+        for kind in [Kind::Npm, Kind::Node, Kind::Java] {
+            let needed = match kind {
+                Kind::Npm => is_npm(command),
+                _ => needed == Some(kind),
+            };
+            let sdk = match self.used(kind, file, root, directory) {
+                Err(missing) if needed => return Err(missing),
+                Err(_) => None,
                 // Un'app avviata dal menu non vede il `PATH` della shell, e quindi nvm.
-                None if needed == Some(kind) && !in_path(&kind.program()) => match kind {
-                    Kind::Node => (self.find_node("default", true))
-                        .or_else(|| self.installed(kind).into_iter().next()),
-                    Kind::Java => self.installed(kind).into_iter().next(),
-                },
-                None => None,
+                Ok(Used::Unspecified) if needed && path_program(&kind.program()).is_none() => {
+                    match kind {
+                        Kind::Node => (self.find_node("default", true))
+                            .or_else(|| self.installed(kind).into_iter().next()),
+                        Kind::Java => self.installed(kind).into_iter().next(),
+                        Kind::Npm => None,
+                    }
+                }
+                Ok(Used::Unspecified | Used::System) => None,
+                Ok(Used::Version(sdk)) => Some(sdk),
             };
             if let Some(sdk) = sdk {
                 programs.push(sdk.programs(kind));
@@ -302,39 +598,115 @@ impl Sdks {
         }
         Ok(variables)
     }
+}
 
-    /// Installa una versione di Node, mostrando ciò che scrive nvm.
-    pub fn install_node(&self, version: &str) -> Result<Process, String> {
-        if !self.has_nvm() {
-            return Err("nvm non è installato: le istruzioni sono su github.com/nvm-sh/nvm".into());
+/// La versione che vale per un progetto.
+#[derive(Debug, PartialEq)]
+pub enum Used {
+    /// Nessuno chiede niente: quella del sistema, se c'è.
+    Unspecified,
+    System,
+    Version(Installed),
+}
+
+fn is_npm(command: &str) -> bool {
+    let first = command.split_whitespace().next().unwrap_or_default();
+    let name = first.rsplit(['/', '\\']).next().unwrap_or_default();
+    ["npm", "npx"].contains(&name.split('.').next().unwrap_or_default())
+}
+
+fn own_folder() -> PathBuf {
+    // I test non devono leggere né toccare le versioni di chi li esegue.
+    if cfg!(test) {
+        return env::temp_dir().join("fucina-senza-sdk");
+    }
+    let data = dirs::data_local_dir().unwrap_or_else(env::temp_dir);
+    data.join("developme").join("sdk")
+}
+
+/// Un campo del file `release` di un JDK.
+fn release_field(home: &Path, name: &str) -> Option<String> {
+    let release = fs::read_to_string(home.join("release")).ok()?;
+    let value = release.lines().find_map(|line| line.strip_prefix(name))?;
+    Some(value.strip_prefix('=')?.trim_matches('"').to_owned())
+}
+
+fn jdk_source(home: &Path) -> String {
+    let implementor = release_field(home, "IMPLEMENTOR").unwrap_or_default();
+    distributor(&implementor).to_owned()
+}
+
+/// Il JDK in una cartella, che su macOS lo tiene più dentro. Senza il compilatore è solo un JRE.
+pub fn jdk_at(folder: &Path) -> Option<Installed> {
+    let inside = folder.join("Contents/Home");
+    let home = if inside.is_dir() {
+        inside
+    } else {
+        folder.to_owned()
+    };
+    let compiler = format!("bin/javac{}", env::consts::EXE_SUFFIX);
+    if !home.join(compiler).is_file() {
+        return None;
+    }
+    Some(Installed {
+        version: release_field(&home, "JAVA_VERSION")?,
+        source: jdk_source(&home),
+        home,
+    })
+}
+
+/// La versione che dichiara un programma `node`.
+fn node_version(program: &Path) -> Option<String> {
+    let output = process::run_for(
+        &Process {
+            program: program.display().to_string(),
+            arguments: vec!["--version".into()],
+            directory: env::temp_dir(),
+            ..Process::default()
+        },
+        std::time::Duration::from_secs(30),
+    );
+    let Ok(process::Limited::Finished {
+        success: true,
+        stdout,
+        ..
+    }) = output
+    else {
+        return None;
+    };
+    let version = String::from_utf8(stdout).ok()?;
+    let version = version.trim().strip_prefix('v')?;
+    (numbers(version).len() >= 3 && is_plain(version)).then(|| version.to_owned())
+}
+
+/// La versione in una cartella scelta dall'utente. Esegue `node`: va chiamata in background.
+pub fn inspect(kind: Kind, folder: &Path) -> Result<Installed, String> {
+    let shown = folder.display();
+    match kind {
+        Kind::Java => {
+            // Si può aver scelto anche `bin`.
+            let parent = folder.parent().filter(|_| folder.ends_with("bin"));
+            let found = jdk_at(folder).or_else(|| jdk_at(parent?));
+            found.ok_or(format!("{shown} non contiene un JDK"))
         }
-        if !is_plain(version) {
-            return Err(format!("versione di Node non valida: {version}"));
+        _ => {
+            let home = match folder.parent() {
+                Some(parent) if folder.ends_with("bin") => parent,
+                _ => folder,
+            };
+            let sdk = Installed {
+                version: String::new(),
+                source: "aggiunta".into(),
+                home: home.to_owned(),
+            };
+            let program = sdk.programs(Kind::Node).join(Kind::Node.program());
+            if !program.is_file() {
+                return Err(format!("{shown} non contiene Node"));
+            }
+            let version = node_version(&program)
+                .ok_or(format!("{} non dice la sua versione", program.display()))?;
+            Ok(Installed { version, ..sdk })
         }
-        let nvm = self.nvm.display().to_string();
-        Ok(match cfg!(windows) {
-            true => Process {
-                program: self.nvm.join("nvm.exe").display().to_string(),
-                arguments: vec!["install".into(), version.into()],
-                directory: self.nvm.clone(),
-                ..Process::default()
-            },
-            // La versione è un argomento, mai parte del testo interpretato dalla shell.
-            false => Process {
-                program: "bash".into(),
-                arguments: [
-                    "-c",
-                    r#". "$NVM_DIR/nvm.sh" --no-use && nvm install "$1""#,
-                    "nvm",
-                    version,
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-                directory: self.nvm.clone(),
-                environment: vec![("NVM_DIR".into(), nvm)],
-                ..Process::default()
-            },
-        })
     }
 }
 
@@ -344,14 +716,15 @@ fn folders(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     paths.filter(|path| path.is_dir())
 }
 
-fn in_path(program: &str) -> bool {
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path).any(|folder| folder.join(program).is_file())
+fn path_program(program: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    let mut found = env::split_paths(&path).map(|folder| folder.join(program));
+    found.find(|path| path.is_file())
 }
 
 /// La versione chiesta dal progetto e il file che la chiede. `.devme` vince sugli altri,
 /// che si cercano dalla cartella del modulo fino alla radice.
-pub fn wanted(
+fn wanted(
     kind: Kind,
     file: &ProjectFile,
     root: &Path,
@@ -360,6 +733,7 @@ pub fn wanted(
     let chosen = match kind {
         Kind::Node => &file.node,
         Kind::Java => &file.java,
+        Kind::Npm => &file.npm,
     };
     if let Some(version) = chosen {
         return Some((version.clone(), crate::project::FILE));
@@ -367,6 +741,7 @@ pub fn wanted(
     let names: &[&'static str] = match kind {
         Kind::Node => &[".nvmrc", ".node-version"],
         Kind::Java => &[".java-version", ".sdkmanrc"],
+        Kind::Npm => &[],
     };
     let folders = directory
         .ancestors()
@@ -386,7 +761,7 @@ pub fn wanted(
             // jenv e simili scrivono anche il fornitore: `temurin-21.0.2`.
             let version = version.map(|version| match kind {
                 Kind::Java => version.trim_start_matches(|ch: char| !ch.is_ascii_digit()),
-                Kind::Node => version,
+                _ => version,
             });
             if let Some(version) = version.filter(|version| !version.is_empty()) {
                 return Some((version.to_owned(), name));
@@ -396,7 +771,7 @@ pub fn wanted(
     None
 }
 
-// --- Versioni scaricabili ---
+// --- Download ---
 
 /// L'impronta SHA-256 di un file.
 pub fn checksum(path: &Path) -> io::Result<String> {
@@ -437,114 +812,6 @@ pub fn fetch(url: &str) -> Result<Value, String> {
         return Err(output.stderr.trim().to_owned());
     }
     serde_json::from_str(&output.stdout).map_err(|error| error.to_string())
-}
-
-/// Le generazioni che si possono scaricare, dalla più recente; `true` se sono LTS.
-pub fn available(kind: Kind) -> Result<Vec<(u64, bool)>, String> {
-    match kind {
-        Kind::Java => fetch("https://api.adoptium.net/v3/info/available_releases")
-            .map(|answer| java_releases(&answer)),
-        Kind::Node => {
-            fetch("https://nodejs.org/dist/index.json").map(|answer| node_releases(&answer))
-        }
-    }
-}
-
-fn java_releases(answer: &Value) -> Vec<(u64, bool)> {
-    let list = |name: &str| -> Vec<u64> {
-        let values = answer[name].as_array().into_iter().flatten();
-        values.filter_map(Value::as_u64).collect()
-    };
-    let lts = list("available_lts_releases");
-    let newest = answer["most_recent_feature_release"].as_u64();
-    let mut found: Vec<_> = list("available_releases")
-        .into_iter()
-        .filter(|major| lts.contains(major) || Some(*major) == newest)
-        .map(|major| (major, lts.contains(&major)))
-        .collect();
-    found.sort_by_key(|(major, _)| std::cmp::Reverse(*major));
-    found
-}
-
-fn node_releases(answer: &Value) -> Vec<(u64, bool)> {
-    let mut found: Vec<(u64, bool)> = Vec::new();
-    for release in answer.as_array().into_iter().flatten() {
-        let version = release["version"].as_str().unwrap_or_default();
-        // Le versioni di prova hanno un trattino.
-        let Some(major) = major(version).filter(|_| !version.contains('-')) else {
-            continue;
-        };
-        // Ogni generazione diventa LTS a metà: conta l'ultima versione, che è la prima.
-        if !found.iter().any(|(known, _)| *known == major) {
-            found.push((major, release["lts"].is_string()));
-        }
-    }
-    // La più recente e le LTS degli ultimi anni.
-    let newest = found.first().map(|(major, _)| *major);
-    found.retain(|(major, lts)| *lts || Some(*major) == newest);
-    found.truncate(6);
-    found
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct JdkRelease {
-    pub version: String,
-    link: String,
-    checksum: String,
-    pub megabytes: u64,
-}
-
-/// L'ultima versione di Temurin per questo sistema. Va chiamata in background.
-pub fn jdk_release(major: u64) -> Result<JdkRelease, String> {
-    let system = match env::consts::OS {
-        "macos" => "mac",
-        "linux" if cfg!(target_env = "musl") => "alpine-linux",
-        other => other,
-    };
-    let processor = match env::consts::ARCH {
-        "x86_64" => "x64",
-        other => other,
-    };
-    let answer = fetch(&format!(
-        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot\
-         ?os={system}&architecture={processor}&image_type=jdk&vendor=eclipse"
-    ))?;
-    parse_release(&answer).ok_or(format!(
-        "Temurin {major} non è disponibile per questo sistema"
-    ))
-}
-
-fn parse_release(answer: &Value) -> Option<JdkRelease> {
-    let release = answer.get(0)?;
-    let package = &release["binary"]["package"];
-    let text = |value: &Value| value.as_str().map(str::to_owned);
-    let version = text(&release["version"]["openjdk_version"])?;
-    let version = version.split('+').next()?.to_owned();
-    let found = JdkRelease {
-        link: text(&package["link"])?,
-        checksum: text(&package["checksum"])?,
-        megabytes: package["size"].as_u64()? / 1_000_000,
-        version,
-    };
-    let valid = is_plain(&found.version) && !found.version.contains(['/', '*']);
-    (valid && found.link.starts_with("https://") && found.checksum.len() == 64).then_some(found)
-}
-
-impl JdkRelease {
-    pub fn archive(&self, folder: &Path) -> PathBuf {
-        folder.join(format!(".temurin-{}.download", self.version))
-    }
-
-    pub fn download(&self, folder: &Path) -> Process {
-        download(&self.link, &self.archive(folder), folder)
-    }
-
-    /// Restituisce la cartella del JDK. Va chiamata in background.
-    pub fn install(&self, folder: &Path) -> Result<PathBuf, String> {
-        let target = folder.join(format!("temurin-{}", self.version));
-        install_archive(&self.archive(folder), &self.checksum, &target, "JDK")?;
-        Ok(target)
-    }
 }
 
 /// Scarica un file mostrando i progressi.
@@ -592,29 +859,14 @@ fn unpack(archive: &Path, expected: &str, unpacked: &Path, target: &Path) -> Res
         .map_err(explain)?
         .eq_ignore_ascii_case(expected)
     {
-        return Err("il file scaricato è danneggiato, riprova".into());
+        return Err(sdk_store::CORRUPTED.into());
     }
     if target.exists() {
         return Ok(());
     }
     fs::remove_dir_all(unpacked).ok();
     fs::create_dir_all(unpacked).map_err(explain)?;
-    // Anche Windows ha `tar`, e il suo apre pure gli zip.
-    let output = process::run(&Process {
-        program: "tar".into(),
-        arguments: vec![
-            "-xf".into(),
-            archive.display().to_string(),
-            "-C".into(),
-            unpacked.display().to_string(),
-        ],
-        directory: unpacked.to_owned(),
-        ..Process::default()
-    });
-    if !output.success {
-        return Err(output.stderr.trim().to_owned());
-    }
-    let inside = folders(unpacked).next().ok_or("l'archivio è vuoto")?;
+    let inside = sdk_store::extract(&Control::detached(), archive, unpacked)?;
     fs::rename(inside, target).map_err(explain)
 }
 
@@ -633,6 +885,8 @@ mod tests {
             nvm: root.join("nvm"),
             jdks: vec![root.join("jdks")],
             js_debug: root.join("js-debug"),
+            own: root.join("fucina"),
+            sites: Sites::default(),
         };
         for version in ["18.20.1", "20.9.0", "20.11.0"] {
             let folder = if cfg!(windows) { "" } else { "versions/node" };
@@ -714,71 +968,84 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_never_shell_code() {
+    fn the_default_comes_after_the_project() {
         let folder = tempfile::tempdir().unwrap();
         let sdks = sdks(folder.path());
-        assert!(sdks.install_node("20").is_err(), "nvm non c'è");
-        write(sdks.nvm.join("nvm.sh"), "");
-        write(sdks.nvm.join("nvm.exe"), "");
-        assert!(sdks.install_node("20").is_ok());
-        for bad in ["20; rm -rf .", "$(x)", "--reinstall", ""] {
-            assert!(sdks.install_node(bad).is_err());
-        }
-    }
-
-    #[test]
-    fn answers_from_the_network_are_read() {
-        let java = serde_json::json!({"available_lts_releases": [17, 21],
-            "available_releases": [17, 18, 21, 22], "most_recent_feature_release": 22});
-        assert_eq!(java_releases(&java), [(22, false), (21, true), (17, true)]);
-        let node = serde_json::json!([
-            {"version": "v27.0.0-alpha.1", "lts": false}, {"version": "v26.1.0", "lts": false},
-            {"version": "v25.1.0", "lts": false}, {"version": "v24.2.0", "lts": "Krypton"},
-            {"version": "v24.1.0", "lts": false}]);
-        assert_eq!(node_releases(&node), [(26, false), (24, true)]);
-
-        let release = |version: &str| {
-            serde_json::json!([{"version": {"openjdk_version": version}, "binary": {"package":
-                {"link": "https://x", "checksum": "a".repeat(64), "size": 2_500_000}}}])
+        let root = folder.path().join("progetto");
+        fs::create_dir(&root).unwrap();
+        let node = || path(&sdks.environment(&root, &root, "node a.js").unwrap());
+        let default = |version: Option<&str>| {
+            let version = version.map(str::to_owned);
+            sdks.change(|registry| registry.set_default(Kind::Node, version))
         };
-        assert_eq!(
-            parse_release(&release("21.0.2+1-LTS")).unwrap().version,
-            "21.0.2"
-        );
-        assert_eq!(parse_release(&release("../x")), None);
-        assert_eq!(parse_release(&serde_json::json!([])), None);
+        default(Some("18")).unwrap();
+        assert!(node().contains("v18.20.1"));
+        write(root.join(".nvmrc"), "20.9.0\n");
+        assert!(node().contains("v20.9.0"));
+        write(root.join(".devme"), r#"{"node": "20.11.0"}"#);
+        assert!(node().contains("v20.11.0"));
+        // La scelta del progetto può essere proprio quella del sistema.
+        write(root.join(".devme"), r#"{"node": "system"}"#);
+        assert!(sdks.environment(&root, &root, "make").unwrap().is_empty());
+
+        fs::remove_file(root.join(".devme")).unwrap();
+        fs::remove_file(root.join(".nvmrc")).unwrap();
+        default(Some("99")).unwrap();
+        let missing = sdks.environment(&root, &root, "node a.js").unwrap_err();
+        assert_eq!((missing.version.as_str(), missing.file), ("99", DEFAULT));
+        default(None).unwrap();
+        assert!(sdks.environment(&root, &root, "make").unwrap().is_empty());
+
+        // Un file rovinato non si perde.
+        write(sdks.own.join("sdks.json"), "{");
+        assert!(default(Some("18")).is_err());
+        assert_eq!(fs::read_to_string(sdks.own.join("sdks.json")).unwrap(), "{");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_jdk_is_installed_only_if_intact() {
+    fn distributors_tell_equal_versions_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdks = sdks(folder.path());
+        let jdks = &sdks.jdks[0];
+        for (name, company) in [("c", "Amazon.com Inc."), ("t", "Eclipse Adoptium")] {
+            let compiler = format!("bin/javac{}", env::consts::EXE_SUFFIX);
+            write(jdks.join(name).join(compiler), "");
+            let release = format!("IMPLEMENTOR=\"{company}\"\nJAVA_VERSION=\"25.0.1\"\n");
+            write(jdks.join(name).join("release"), &release);
+        }
+        let installed = sdks.installed(Kind::Java);
+        let choices: Vec<_> = (installed.iter())
+            .map(|sdk| sdks.choice(Kind::Java, sdk))
+            .collect();
+        for wanted in ["corretto-25.0.1", "temurin-25.0.1", "21.0.2", "17.0.9"] {
+            assert!(choices.iter().any(|one| one == wanted), "{choices:?}");
+        }
+        let home = |version| find(&installed, version, true).unwrap().home;
+        assert_eq!(home("corretto-25.0.1"), jdks.join("c"));
+        assert_eq!(home("temurin-25"), jdks.join("t"));
+        assert_eq!(home("zulu-21"), jdks.join("b"), "meglio di niente");
+        assert_eq!(find(&installed, "zulu-21", false), None);
+        assert_eq!(major("corretto-21.0.2"), Some(21));
+    }
+
+    #[test]
+    fn an_archive_is_installed_only_if_intact() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
-        write(folder.join("jdk-21/bin/javac"), "");
-        let mut release = JdkRelease {
-            version: "21.0.2".into(),
-            link: "https://x".into(),
-            checksum: "0".repeat(64),
-            megabytes: 1,
-        };
-        let pack = |release: &JdkRelease| {
-            let archive = release.archive(folder);
-            let status = std::process::Command::new("tar")
-                .current_dir(folder)
-                .args(["-czf", archive.to_str().unwrap(), "jdk-21"])
-                .status();
-            assert!(status.unwrap().success());
-            fs::read(archive).unwrap()
-        };
-        pack(&release);
-        assert!(release.install(folder).unwrap_err().contains("danneggiato"));
-        assert!(!folder.join("temurin-21.0.2").exists());
+        let (archive, target) = (folder.join("scaricato"), folder.join("js-debug"));
+        let content = crate::archive::tests::gzip(&crate::archive::tests::tar(&[(
+            "js/a.js", b'0', 0o644, "x",
+        )]));
+        fs::write(&archive, &content).unwrap();
+        let wrong = install_archive(&archive, &"0".repeat(64), &target, "js-debug");
+        assert!(wrong.unwrap_err().contains("danneggiato"));
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
 
-        let digest = Sha256::digest(pack(&release));
-        release.checksum = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let home = release.install(folder).unwrap();
-        assert!(home.join("bin/javac").is_file());
+        fs::write(&archive, &content).unwrap();
+        let right = checksum(&archive).unwrap();
+        install_archive(&archive, &right, &target, "js-debug").unwrap();
+        assert!(target.join("a.js").is_file());
         // Non restano file di lavoro.
-        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
     }
 }

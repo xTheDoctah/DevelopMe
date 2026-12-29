@@ -86,7 +86,7 @@ pub fn spawn<T: Send + 'static>(
 }
 
 impl Control {
-    #[cfg(test)]
+    /// Per chi non mostra l'avanzamento e non si annulla.
     pub fn detached() -> Self {
         Self {
             shared: Arc::default(),

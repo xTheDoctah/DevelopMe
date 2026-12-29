@@ -19,8 +19,8 @@ use crate::{
     initializr::tests::SAVED,
     java_template::Build,
     new_project::{
-        ADVANCED, ARTIFACT, BUILD, DSL, GIT, GROUP, INSTALL, Item, JDK, NAME, NewProject, PACKAGE,
-        PLACE, SEARCH, SOURCE, Service,
+        ADVANCED, ARTIFACT, BUILD, DSL, GIT, GROUP, INSTALL, Item, JDK, NAME, NODE, NewProject,
+        PACKAGE, PLACE, SEARCH, SOURCE, Service,
     },
     run,
     tests::{all_plugins, click, open, press, temporary, text, wait_until},
@@ -29,18 +29,18 @@ use crate::{
 
 /// Un servizio su questo computer. `answer` riceve la prima riga di ogni richiesta e risponde con
 /// il codice e il contenuto, o non risponde affatto.
-struct Site {
-    address: String,
+pub struct Site {
+    pub address: String,
     /// Le richieste ricevute, con le intestazioni.
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-type Answer = Option<(u16, Vec<u8>)>;
+pub type Answer = Option<(u16, Vec<u8>)>;
 
 impl Site {
-    fn new(answer: impl Fn(&str) -> Answer + Send + 'static) -> Self {
+    pub fn new(answer: impl Fn(&str) -> Answer + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let (requests, closed) = (Arc::<Mutex<Vec<String>>>::default(), Arc::default());
@@ -78,7 +78,16 @@ impl Site {
         }
     }
 
-    fn requests(&self) -> Vec<String> {
+    /// Come [`Site::new`], ma `answer` riceve anche l'indirizzo del servizio.
+    pub fn with_host(answer: impl Fn(&str, &str) -> Answer + Send + 'static) -> Self {
+        let address = Arc::<Mutex<String>>::default();
+        let known = address.clone();
+        let site = Self::new(move |request| answer(&known.lock().unwrap(), request));
+        *address.lock().unwrap() = site.address.clone();
+        site
+    }
+
+    pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -129,7 +138,7 @@ fn view(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<Entity<
 }
 
 /// Apre la finestra dal menu del progetto, con il servizio a questo indirizzo.
-fn open_view(
+pub fn open_view(
     workspace: &Entity<Workspace>,
     site: &str,
     cx: &mut VisualTestContext,
@@ -142,7 +151,7 @@ fn open_view(
     view
 }
 
-fn error(view: &Entity<NewProject>, cx: &VisualTestContext) -> String {
+pub fn error(view: &Entity<NewProject>, cx: &VisualTestContext) -> String {
     view.read_with(cx, |view, _| view.error.clone().unwrap_or_default())
 }
 
@@ -150,11 +159,11 @@ fn is_ready(view: &Entity<NewProject>, cx: &VisualTestContext) -> bool {
     view.read_with(cx, |view, _| matches!(view.service, Service::Ready(_)))
 }
 
-fn field(view: &Entity<NewProject>, field: usize, cx: &VisualTestContext) -> String {
+pub fn field(view: &Entity<NewProject>, field: usize, cx: &VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.text(field, cx))
 }
 
-fn names(folder: &Path) -> Vec<String> {
+pub fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).unwrap().flatten();
     let mut names: Vec<_> =
         (entries.map(|entry| entry.file_name().into_string().unwrap())).collect();
@@ -163,7 +172,7 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 /// Porta il cursore su un controllo con Tab.
-fn tab_to(view: &Entity<NewProject>, item: Item, cx: &mut VisualTestContext) {
+pub fn tab_to(view: &Entity<NewProject>, item: Item, cx: &mut VisualTestContext) {
     for _ in 0..30 {
         let found = view.update_in(cx, |view, window, cx| {
             view.items().contains(&item) && view.focus_of(item, cx).is_focused(window)
@@ -178,7 +187,7 @@ fn tab_to(view: &Entity<NewProject>, item: Item, cx: &mut VisualTestContext) {
 }
 
 /// Sceglie una categoria, anche se nell'elenco non si vede.
-fn start_from(view: &Entity<NewProject>, generator: &str, cx: &mut VisualTestContext) {
+pub fn start_from(view: &Entity<NewProject>, generator: &str, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
         let index = view.generators.iter().position(|one| one.id() == generator);
         view.choose_generator(index.unwrap(), cx);
@@ -192,13 +201,17 @@ fn choose(
     cx: &mut gpui::Context<NewProject>,
 ) {
     for (id, value) in choices {
+        if view.menus.contains_key(id) {
+            view.pick(id, value, cx);
+            continue;
+        }
         let values = &view.choices[id].values;
         let index = values.iter().position(|(one, _)| one == value);
         view.select(id, index.unwrap(), cx);
     }
 }
 
-fn is_opened(workspace: &Entity<Workspace>, root: &Path, cx: &VisualTestContext) -> bool {
+pub fn is_opened(workspace: &Entity<Workspace>, root: &Path, cx: &VisualTestContext) -> bool {
     workspace.read_with(cx, |workspace, cx| {
         workspace.project(cx).as_deref() == Some(root)
     })
@@ -465,6 +478,8 @@ fn every_control_is_reached_even_in_a_small_window(cx: &mut TestAppContext) {
                 let found = match item {
                     Item::Field(index) => bounds(format!("project-field-{index}"), cx),
                     Item::Choice(id) => bounds(format!("choice-{id}"), cx),
+                    Item::Menu("javaVersion") => bounds("choice-java".into(), cx),
+                    Item::Menu(id) => bounds(format!("choice-{id}"), cx),
                     Item::Switch(id) => bounds(format!("project-{id}"), cx),
                 };
                 let footer = bounds("project-create".into(), cx).top();
@@ -509,24 +524,19 @@ fn every_category_shows_only_its_options(cx: &mut TestAppContext) {
     let site = spring();
     let (workspace, cx) = open(Some(folder.path()), all_plugins(), &config, cx);
     let view = open_view(&workspace, &site.address, cx);
-    use Item::{Choice, Field, Switch};
+    use Item::{Choice, Field, Menu, Switch};
     let install = Switch(INSTALL);
-    let vite = |id| vec![Choice(id), install];
+    let vite = |id| vec![Choice(id), Menu(NODE), install];
     for (generator, choices, expected) in [
         (
             "java",
             vec![],
-            vec![Choice(BUILD), Choice(JDK), Switch("sample")],
+            vec![Choice(BUILD), Menu(JDK), Switch("sample")],
         ),
         (
             "java",
             vec![(BUILD, "maven")],
-            vec![
-                Choice(BUILD),
-                Choice(JDK),
-                Switch("sample"),
-                Switch(ADVANCED),
-            ],
+            vec![Choice(BUILD), Menu(JDK), Switch("sample"), Switch(ADVANCED)],
         ),
         (
             "java",
@@ -534,13 +544,17 @@ fn every_category_shows_only_its_options(cx: &mut TestAppContext) {
             vec![
                 Choice(BUILD),
                 Choice(DSL),
-                Choice(JDK),
+                Menu(JDK),
                 Switch("sample"),
                 Switch(ADVANCED),
             ],
         ),
         ("python", vec![], vec![Choice("python-tool")]),
-        ("javascript", vec![], vec![Choice("javascript-with")]),
+        (
+            "javascript",
+            vec![],
+            vec![Choice("javascript-with"), Menu(NODE)],
+        ),
         (
             "javascript",
             vec![("javascript-with", "vite")],
@@ -558,6 +572,7 @@ fn every_category_shows_only_its_options(cx: &mut TestAppContext) {
                 Switch("routing"),
                 Switch("ssr"),
                 Switch("tests"),
+                Menu(NODE),
                 install,
             ],
         ),
@@ -569,7 +584,12 @@ fn every_category_shows_only_its_options(cx: &mut TestAppContext) {
         (
             "react",
             vec![],
-            vec![Choice("react-script"), Switch("eslint"), install],
+            vec![
+                Choice("react-script"),
+                Switch("eslint"),
+                Menu(NODE),
+                install,
+            ],
         ),
         ("vue", vec![], vite("vue-script")),
         ("svelte", vec![], vite("svelte-script")),
@@ -617,17 +637,16 @@ fn choices_are_kept_and_found_again(cx: &mut TestAppContext) {
     fs::write(jdk.join("release"), "JAVA_VERSION=\"22.0.1\"\n").unwrap();
     view.update(cx, |view, cx| {
         view.tools.sdks.jdks = vec![folder.path().join("jdk")];
-        view.list_jdks(cx);
-        let found = view.choices[JDK].values.iter().map(|(_, name)| &**name);
+        view.list_sdks(cx);
+        let rows = view.menus[JDK].read(cx).rows.iter();
+        let titles: Vec<_> = rows.map(|row| row.title.to_string()).collect();
         assert_eq!(
-            found.collect::<Vec<_>>(),
+            titles,
             [
                 "Quello del sistema",
-                "25, da scaricare",
-                "22",
-                "21, da scaricare",
-                "17, da scaricare",
-                "11, da scaricare"
+                "22.0.1",
+                "Scarica JDK…",
+                "Aggiungi JDK dal disco…"
             ]
         );
     });
@@ -642,9 +661,10 @@ fn choices_are_kept_and_found_again(cx: &mut TestAppContext) {
     let value =
         |id: &str, cx: &VisualTestContext| view.read_with(cx, |view, _| view.value(id).to_owned());
     assert_eq!(value(DSL, cx), "groovy");
-    tab_to(&view, Item::Choice(JDK), cx);
-    cx.simulate_keystrokes("right right");
-    assert_eq!(value(JDK, cx), "22");
+    tab_to(&view, Item::Menu(JDK), cx);
+    // Senza aprire la tendina le frecce non arrivano mai alle azioni in fondo.
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(value(JDK, cx), "22.0.1");
     tab_to(&view, Item::Switch(ADVANCED), cx);
     cx.simulate_keystrokes("enter tab");
     press("edit.select-all", cx);
@@ -679,7 +699,7 @@ fn choices_are_kept_and_found_again(cx: &mut TestAppContext) {
     assert!(text(&workspace, cx).starts_with("package it.prova;"));
     assert!(root.join("build.gradle").is_file());
     let file = crate::project::ProjectFile::load(&root).unwrap();
-    assert_eq!(file.java.as_deref(), Some("22"));
+    assert_eq!(file.java.as_deref(), Some("22.0.1"));
     workspace.read_with(cx, |workspace, _| {
         let selected = workspace.selected_configuration().unwrap();
         assert_eq!(selected.command, "gradle run");
@@ -1193,11 +1213,9 @@ mod real_projects {
     /// Crea, compila ed esegue un progetto Java con il JDK installato più recente, e si ferma su un
     /// breakpoint.
     fn java(choices: &[(&'static str, &str)], compile: &str, main: &str, cx: &mut TestAppContext) {
-        let jdks = Sdks::system().installed(crate::sdk::Kind::Java);
-        let jdks = jdks
-            .iter()
-            .filter_map(|jdk| crate::sdk::major(&jdk.version));
-        let jdk = jdks.max().expect("serve un JDK").to_string();
+        let sdks = Sdks::system();
+        let jdks = sdks.installed(crate::sdk::Kind::Java);
+        let jdk = sdks.choice(crate::sdk::Kind::Java, jdks.first().expect("serve un JDK"));
         let mut choices = choices.to_vec();
         choices.push((JDK, &jdk));
         let (_folder, root, selected) = create("java", "Mio Progetto", &choices, |_, _| {}, cx);

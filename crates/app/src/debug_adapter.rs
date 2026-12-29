@@ -951,6 +951,7 @@ mod tests {
             nvm: root.join("nvm"),
             jdks: Vec::new(),
             js_debug: root.join("js"),
+            ..Sdks::system()
         };
         let error = find(root, &configuration(run::JAVA, "Main.java"), &sdks, &[]);
         let Err(Absent::Failed(error)) = error else {

@@ -1,27 +1,66 @@
-//! Scegliere e scaricare le versioni di Node e di Java del progetto.
+//! Scegliere, scaricare e aggiungere le versioni di Java, Node e npm.
 
 use std::path::Path;
 
-use gpui::{Context, Window};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, PathPromptOptions, Subscription, Window, prelude::*,
+};
 
 use crate::{
-    commands::{ChooseSdk, InstallSdk, UseSdk},
-    console::ConsoleSpec,
+    commands::{AddSdk, ChooseSdk, DownloadSdk, OpenSdks, UseSdk},
+    dropdown::Row,
     palette::PaletteItem,
     project::{self, ProjectFile},
     run::RunConfiguration,
-    sdk::{self, JdkRelease, Kind, SYSTEM},
+    sdk::{self, Installed, Kind, SYSTEM, Sdks},
+    sdk_dialog::{SdkDialog, SdkDialogEvent},
     workspace::Workspace,
 };
 
-/// Riconosce la fine di un download nel pannello Esecuzione.
-pub const INSTALLED: &str = "sdk-installed";
+/// I valori delle azioni in fondo alla tendina delle versioni.
+pub const DOWNLOAD: &str = "download";
+pub const ADD: &str = "add";
 
-/// Un'installazione in corso nel pannello Esecuzione.
-pub struct Installing {
-    kind: Kind,
-    version: String,
-    release: Option<JdkRelease>,
+/// La finestra del download, e dove torna il cursore quando si chiude.
+pub struct Downloading {
+    pub view: Entity<SdkDialog>,
+    back: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
+/// Le voci di una tendina: ciò che varrebbe senza scegliere, le versioni trovate e le azioni. Il
+/// valore vuoto non scrive niente nel progetto.
+pub fn rows(kind: Kind, sdks: &Sdks, system: Option<&Installed>) -> Vec<Row> {
+    let system = |value: &str| {
+        let detail = system.map(|sdk| format!("{} · {}", sdk.version, sdk.home.display()));
+        Row::choice(value, "Quello del sistema", detail.unwrap_or_default())
+    };
+    let mut rows = match sdks.registry().chosen(kind) {
+        Some(version) => vec![
+            Row::choice("", "Predefinito", version.to_owned()),
+            system(SYSTEM),
+        ],
+        None => vec![system("")],
+    };
+    for sdk in sdks.installed(kind) {
+        let value = sdks.choice(kind, &sdk);
+        if !rows.iter().any(|row| row.value == value) {
+            let detail = format!("{} · {}", sdk.source, sdk.home.display());
+            rows.push(Row::choice(value, sdk.version, detail));
+        }
+    }
+    rows.extend(actions(kind));
+    rows
+}
+
+pub fn actions(kind: Kind) -> [Row; 2] {
+    let package = kind.package();
+    let download = Row {
+        apart: true,
+        ..Row::action(DOWNLOAD, format!("Scarica {package}…"))
+    };
+    let add = Row::action(ADD, format!("Aggiungi {package} dal disco…"));
+    [download, add]
 }
 
 impl Workspace {
@@ -57,6 +96,8 @@ impl Workspace {
         }
     }
 
+    /// Le versioni tra cui scegliere per il progetto. La rete non serve: l'elenco di quelle da
+    /// scaricare lo chiede la sua finestra.
     pub fn choose_sdk(&mut self, action: &ChooseSdk, window: &mut Window, cx: &mut Context<Self>) {
         let kind = action.kind;
         let Some(root) = self.project(cx) else {
@@ -64,53 +105,55 @@ impl Workspace {
             return;
         };
         let file = ProjectFile::load(&root).unwrap_or_default();
-        let wanted = sdk::wanted(kind, &file, &root, &root);
-        let title = kind.title();
-        let installed = self.sdks.installed(kind);
+        let (title, package) = (kind.title(), kind.package());
+        let used = self.sdks.used(kind, &file, &root, &root);
         let mut items = Vec::new();
         // La versione chiesta dal progetto è la prima da proporre, se manca.
-        let missing = wanted.as_ref().filter(|(version, _)| {
-            version != SYSTEM
-                && self
-                    .sdks
-                    .environment(&root, &root, &title.to_lowercase())
-                    .is_err()
-        });
-        if let Some((version, file)) = missing {
+        if let Err(missing) = &used {
             items.push(PaletteItem {
-                title: format!("Scarica {title} {version}").into(),
-                source: format!("chiesto da {file}").into(),
-                action: Box::new(InstallSdk {
+                title: format!("Scarica {package} {}…", missing.version).into(),
+                source: format!("chiesto da: {}", missing.file).into(),
+                action: Box::new(DownloadSdk {
                     kind,
-                    version: version.clone(),
+                    version: Some(missing.version.clone()),
                 }),
             });
         }
-        items.extend(installed.iter().map(|sdk| {
-            let chosen = wanted
-                .as_ref()
-                .is_some_and(|(version, _)| *version == sdk.version);
+        let chosen = match &used {
+            Ok(sdk::Used::Version(sdk)) => Some(&sdk.home),
+            _ => None,
+        };
+        items.extend(self.sdks.installed(kind).iter().map(|sdk| {
+            let place = format!("{} · {}", sdk.source, sdk.home.display());
             PaletteItem {
                 title: format!("{title} {}", sdk.version).into(),
-                source: match chosen {
-                    true => format!("{}, scelto", sdk.source).into(),
-                    false => sdk.source.clone().into(),
+                source: match chosen == Some(&sdk.home) {
+                    true => format!("in uso · {place}").into(),
+                    false => place.into(),
                 },
                 action: Box::new(UseSdk {
                     kind,
-                    version: Some(sdk.version.clone()),
+                    version: Some(self.sdks.choice(kind, sdk)),
                 }),
             }
         }));
         items.push(PaletteItem {
-            title: "Quello del sistema".into(),
-            source: "ignora i file del progetto".into(),
+            title: match kind {
+                Kind::Npm => "Quello incluso in Node".into(),
+                _ => "Quello del sistema".into(),
+            },
+            source: "ignora i file del progetto e il predefinito".into(),
             action: Box::new(UseSdk {
                 kind,
                 version: Some(SYSTEM.into()),
             }),
         });
-        if file.node.is_some() && kind == Kind::Node || file.java.is_some() && kind == Kind::Java {
+        let written = match kind {
+            Kind::Java => &file.java,
+            Kind::Node => &file.node,
+            Kind::Npm => &file.npm,
+        };
+        if written.is_some() {
             items.push(PaletteItem {
                 title: "Nessuna scelta".into(),
                 source: format!("toglie la versione da {}", project::FILE).into(),
@@ -120,54 +163,28 @@ impl Workspace {
                 }),
             });
         }
-        self.close_overlays(window, cx);
-        let palette = self.show_palette(items, format!("Versione di {title}"), window, cx);
-        if kind == Kind::Node && !self.sdks.has_nvm() {
-            self.show(
-                "nvm non è installato: le istruzioni sono su github.com/nvm-sh/nvm",
-                false,
-                cx,
-            );
-            return;
+        items.push(PaletteItem {
+            title: format!("Scarica {package}…").into(),
+            source: "scegli versione e posizione".into(),
+            action: Box::new(DownloadSdk {
+                kind,
+                version: None,
+            }),
+        });
+        if kind != Kind::Npm {
+            items.push(PaletteItem {
+                title: format!("Aggiungi {package} dal disco…").into(),
+                source: "una cartella che c'è già".into(),
+                action: Box::new(AddSdk { kind }),
+            });
         }
-        // L'elenco di quelle scaricabili arriva dalla rete: intanto si sceglie tra le altre.
-        cx.spawn(async move |this, cx| {
-            let available = cx
-                .background_executor()
-                .spawn(async move { sdk::available(kind) });
-            match available.await {
-                Ok(available) => {
-                    let items = available.into_iter().map(|(major, lts)| PaletteItem {
-                        title: match kind {
-                            Kind::Java => format!("Scarica Java {major}").into(),
-                            Kind::Node => format!("Scarica Node {major}").into(),
-                        },
-                        source: match (kind, lts) {
-                            (Kind::Java, true) => "Eclipse Temurin, LTS".into(),
-                            (Kind::Java, false) => "Eclipse Temurin".into(),
-                            (Kind::Node, true) => "nvm, LTS".into(),
-                            (Kind::Node, false) => "nvm".into(),
-                        },
-                        action: Box::new(InstallSdk {
-                            kind,
-                            version: major.to_string(),
-                        }) as _,
-                    });
-                    let items = items.collect();
-                    palette
-                        .update(cx, |palette, cx| palette.extend(items, cx))
-                        .ok();
-                }
-                Err(error) => {
-                    this.update(cx, |this, cx| {
-                        let text = format!("Elenco dei download non disponibile: {error}");
-                        this.show(text, true, cx)
-                    })
-                    .ok();
-                }
-            }
-        })
-        .detach();
+        items.push(PaletteItem {
+            title: "Gestisci le versioni…".into(),
+            source: "Impostazioni".into(),
+            action: Box::new(OpenSdks),
+        });
+        self.close_overlays(window, cx);
+        self.show_palette(items, format!("Versione di {title}"), window, cx);
     }
 
     pub fn use_sdk(&mut self, action: &UseSdk, _: &mut Window, cx: &mut Context<Self>) {
@@ -181,6 +198,7 @@ impl Workspace {
             match action.kind {
                 Kind::Node => file.node = action.version.clone(),
                 Kind::Java => file.java = action.version.clone(),
+                Kind::Npm => file.npm = action.version.clone(),
             }
             file.save(&root)
         });
@@ -188,6 +206,9 @@ impl Workspace {
         match (saved, action.version.as_deref()) {
             (Err(error), _) => self.show(error, true, cx),
             (Ok(()), None) => self.show(format!("{title}: nessuna versione scelta"), false, cx),
+            (Ok(()), Some(SYSTEM)) if action.kind == Kind::Npm => {
+                self.show("Il progetto usa npm incluso in Node", false, cx)
+            }
             (Ok(()), Some(SYSTEM)) => {
                 self.show(format!("Il progetto usa {title} del sistema"), false, cx)
             }
@@ -197,117 +218,143 @@ impl Workspace {
         }
         self.refresh_tree(cx);
         self.reload_configurations(cx);
+        self.refresh_sdks(None, cx);
     }
 
-    pub fn install_sdk(
+    /// La pagina delle impostazioni, se è aperta, mostra ciò che è cambiato.
+    fn refresh_sdks(&mut self, chosen: Option<&Installed>, cx: &mut Context<Self>) {
+        let home = chosen.map(|sdk| sdk.home.clone());
+        if let Some((settings, _)) = &self.settings
+            && let Some(page) = settings.read(cx).sdks.clone()
+        {
+            page.update(cx, |page, cx| page.refresh(home, cx));
+        }
+    }
+
+    // --- Nuove versioni ---
+
+    /// Apre la finestra del download sopra quella da cui la si chiede.
+    pub fn download_sdk(
         &mut self,
-        action: &InstallSdk,
+        action: &DownloadSdk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.installing.is_some() && self.console.read(cx).is_running() {
-            self.show("Un'altra installazione è già in corso", true, cx);
+        if (self.downloading.as_ref()).is_some_and(|open| open.view.read(cx).is_running()) {
+            self.show("Un altro download è già in corso", true, cx);
             return;
         }
-        let version = action.version.clone();
-        if action.kind == Kind::Node {
-            match self.sdks.install_node(&version) {
-                Ok(process) => {
-                    self.installing = Some(Installing {
-                        kind: Kind::Node,
-                        version: version.clone(),
-                        release: None,
-                    });
-                    self.install_in_console(format!("Node {version}"), process, window, cx);
+        let DownloadSdk { kind, version } = action.clone();
+        let sdks = self.sdks.clone();
+        let back = window.focused(cx);
+        let for_project = self.is_for_project();
+        let view = cx.new(|cx| SdkDialog::new(kind, version, sdks, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &SdkDialogEvent, window, cx| {
+                let back = this.downloading.take().and_then(|open| open.back);
+                if let Some(back) = back {
+                    window.focus(&back, cx);
                 }
-                Err(error) => self.show(error, true, cx),
-            }
-            return;
-        }
-        let Some(major) = sdk::major(&version) else {
-            self.show(format!("Versione di Java non valida: {version}"), true, cx);
-            return;
-        };
-        let folder = self.sdks.jdks[0].clone();
-        self.show(format!("Cerco l'ultimo JDK {major}…"), false, cx);
+                cx.notify();
+                if let SdkDialogEvent::Installed(sdk) = event {
+                    this.sdk_ready(kind, sdk, for_project, window, cx);
+                }
+            },
+        );
+        self.downloading = Some(Downloading {
+            view,
+            back,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    pub fn add_sdk(&mut self, action: &AddSdk, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = action.kind;
+        let for_project = self.is_for_project();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let found = cx.background_executor().spawn({
-                let folder = folder.clone();
-                async move {
-                    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-                    sdk::jdk_release(major)
+            let folder = match paths.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    let text = format!("{error:#}");
+                    this.update(cx, |this, cx| this.sdk_problem(text, cx)).ok();
+                    None
                 }
+                Ok(Ok(None)) | Err(_) => None,
+            };
+            let Some(folder) = folder else { return };
+            let Ok(sdks) = this.read_with(cx, |this, _| this.sdks.clone()) else {
+                return;
+            };
+            let found = cx.background_spawn(async move {
+                let sdk = sdk::inspect(kind, &folder)?;
+                sdks.add(kind, &sdk)?;
+                Ok::<_, String>(sdk)
             });
             let found = found.await;
             this.update_in(cx, |this, window, cx| match found {
-                Ok(release) => {
-                    let title = format!("JDK {} ({} MB)", release.version, release.megabytes);
-                    let process = release.download(&folder);
-                    this.installing = Some(Installing {
-                        kind: Kind::Java,
-                        version: release.version.clone(),
-                        release: Some(release),
-                    });
-                    this.install_in_console(title, process, window, cx);
-                }
-                Err(error) => this.show(format!("JDK non scaricato: {error}"), true, cx),
+                Ok(sdk) => this.sdk_ready(kind, &sdk, for_project, window, cx),
+                Err(error) => this.sdk_problem(error, cx),
             })
             .ok();
         })
         .detach();
     }
 
-    fn install_in_console(
+    /// Se la versione serve al progetto aperto, e non a una finestra. Nel frattempo quella finestra
+    /// si può essere chiusa: non è un motivo per cambiare il progetto.
+    fn is_for_project(&self) -> bool {
+        self.new_project.is_none() && self.settings.is_none()
+    }
+
+    /// Mostra un errore dove l'utente sta guardando.
+    fn sdk_problem(&mut self, error: String, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.new_project {
+            view.update(cx, |view, cx| {
+                view.error = Some(error);
+                cx.notify();
+            });
+        } else if let Some((settings, _)) = &self.settings
+            && let Some(page) = settings.read(cx).sdks.clone()
+        {
+            page.update(cx, |page, cx| {
+                page.message = Some((error, true));
+                cx.notify();
+            });
+        } else {
+            self.show(error, true, cx);
+        }
+    }
+
+    /// Una versione appena scaricata o aggiunta si sceglie da sola, nella finestra da cui la si è
+    /// chiesta. Dalla pagina delle impostazioni si aggiunge e basta.
+    fn sdk_ready(
         &mut self,
-        title: String,
-        mut process: developme_plugin_api::Process,
+        kind: Kind,
+        sdk: &Installed,
+        for_project: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        process.callback = INSTALLED.into();
-        let spec = ConsoleSpec {
-            description: format!("Installazione di {title}"),
-            title,
-            process,
-            plugin: None,
-        };
-        self.run_in_console(spec, window, cx);
-    }
-
-    /// Il download è finito: installa il JDK, se lo era, e sceglie la nuova versione.
-    pub fn sdk_installed(&mut self, success: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(installing) = self.installing.take() else {
-            return;
-        };
-        let title = installing.kind.title();
-        let folder = self.sdks.jdks[0].clone();
-        if !success {
-            if let Some(release) = &installing.release {
-                std::fs::remove_file(release.archive(&folder)).ok();
-            }
-            self.show(format!("{title} non installato"), true, cx);
-            return;
+        if let Some((view, _)) = &self.new_project {
+            view.update(cx, |view, cx| view.sdk_ready(kind, sdk, cx));
+        } else if self.settings.is_some() {
+            self.refresh_sdks(Some(sdk), cx);
+        } else if for_project && self.project(cx).is_some() {
+            let version = Some(self.sdks.choice(kind, sdk));
+            self.use_sdk(&UseSdk { kind, version }, window, cx);
+        } else {
+            let text = format!("{} {} pronto", kind.package(), sdk.version);
+            self.show(text, false, cx);
         }
-        let chosen = UseSdk {
-            kind: installing.kind,
-            version: Some(installing.version),
-        };
-        let Some(release) = installing.release else {
-            self.use_sdk(&chosen, window, cx);
-            return;
-        };
-        self.show("Controllo ed estraggo il JDK…", false, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let installed = cx
-                .background_executor()
-                .spawn(async move { release.install(&folder) });
-            let installed = installed.await;
-            this.update_in(cx, |this, window, cx| match installed {
-                Ok(_) => this.use_sdk(&chosen, window, cx),
-                Err(error) => this.show(error, true, cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 }

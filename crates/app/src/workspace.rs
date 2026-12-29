@@ -49,7 +49,8 @@ use crate::{
     run::{self, RunConfiguration},
     run_settings::{RunSettings, RunSettingsEvent},
     sdk::Sdks,
-    sdk_actions::{INSTALLED, Installing},
+    sdk_actions::Downloading,
+    sdk_page::SdkPage,
     search_panel::SearchPanel,
     settings::{Session, Settings},
     settings_view::{SettingsClosed, SettingsView},
@@ -129,7 +130,7 @@ pub struct Workspace {
     pub sdks: Sdks,
     /// Le cartelle in cui cercare i formattatori.
     pub formatters: Vec<PathBuf>,
-    pub installing: Option<Installing>,
+    pub downloading: Option<Downloading>,
     /// I server che analizzano il codice.
     pub languages: Languages,
     pub updater: Updater,
@@ -298,7 +299,7 @@ impl Workspace {
             project_name: None,
             sdks: Sdks::system(),
             formatters: formatter::system_folders(),
-            installing: None,
+            downloading: None,
             languages: Languages::default(),
             updater: Updater::default(),
             breakpoints,
@@ -996,9 +997,6 @@ impl Workspace {
         self.reload_files(window, cx);
         self.retry_languages(window, cx);
         let callback = &event.spec.process.callback;
-        if event.spec.plugin.is_none() && callback == INSTALLED {
-            self.sdk_installed(event.success, window, cx);
-        }
         if event.spec.plugin.is_none() && callback == js_debug::DOWNLOADED {
             self.js_debug_downloaded(event.success, window, cx);
         }
@@ -1954,6 +1952,7 @@ impl Workspace {
         self.context_menu = None;
         // Un comando dato da tastiera non deve fermare uno scaricamento o una creazione.
         self.clone = (self.clone.take()).filter(|(view, _)| view.read(cx).is_cloning());
+        self.downloading = (self.downloading.take()).filter(|open| open.view.read(cx).is_running());
         self.new_project =
             (self.new_project.take()).filter(|(view, _)| view.read(cx).is_creating());
         window.focus(&self.focus_handle(cx), cx);
@@ -2068,7 +2067,13 @@ impl Workspace {
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlays(window, cx);
-        let view = cx.new(SettingsView::new);
+        let (sdks, project) = (self.sdks.clone(), self.project(cx));
+        let page = cx.new(|cx| SdkPage::new(sdks, project, cx));
+        let view = cx.new(|cx| {
+            let mut view = SettingsView::new(cx);
+            view.sdks = Some(page);
+            view
+        });
         window.focus(&view.focus_handle(cx), cx);
         let subscription =
             cx.subscribe_in(&view, window, |this, _, _: &SettingsClosed, window, cx| {
@@ -2079,6 +2084,13 @@ impl Workspace {
         });
         let subscription = Subscription::join(subscription, external);
         self.settings = Some((view, subscription));
+    }
+
+    fn open_sdks(&mut self, _: &OpenSdks, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(&OpenSettings, window, cx);
+        if let Some((view, _)) = &self.settings {
+            view.update(cx, |view, cx| view.show_sdks(window, cx));
+        }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2485,7 +2497,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::choose_shell))
             .on_action(cx.listener(Self::terminal_menu))
             .on_action(cx.listener(Self::use_sdk))
-            .on_action(cx.listener(Self::install_sdk))
+            .on_action(cx.listener(Self::download_sdk))
+            .on_action(cx.listener(Self::add_sdk))
+            .on_action(cx.listener(Self::open_sdks))
             .on_action(cx.listener(Self::detect_project))
             .on_action(cx.listener(Self::run_file))
             .on_action(cx.listener(Self::file_command))
@@ -2584,6 +2598,7 @@ impl Render for Workspace {
             .children(self.run_settings.as_ref().map(|(view, _)| view.clone()))
             .children(self.prompt.as_ref().map(|(prompt, _)| prompt.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
+            .children(self.downloading.as_ref().map(|open| open.view.clone()))
             .children(self.resize_overlay(cx))
             .children(self.context_menu(cx))
             .when(framed, |root| root.children(frame::resize_handles(window)))

@@ -59,9 +59,10 @@ spazio un interruttore, Invio crea, Esc annulla o chiude.
 | FastAPI | | niente |
 | I miei modelli | cartelle salvate da te | niente |
 
-Per Java si può scegliere un JDK installato, uno da scaricare o quello del sistema. La scelta si scrive in
-`.devme`; se il JDK manca, al primo avvio Fucina propone di scaricarlo. Maven e Gradle devono essere
-installati. Per i progetti con Node si usa npm.
+JDK e Node si scelgono in una tendina con le versioni trovate, quella del sistema e, in fondo, "Scarica…" e
+"Aggiungi dal disco…" (vedi [Versioni di Java, Node e npm](#versioni-di-java-node-e-npm)). La scelta si scrive
+in `.devme`, e il Node scelto è anche quello che crea il progetto. Maven e Gradle devono essere installati.
+Per i progetti con Node si usa npm.
 
 Per Spring Boot versioni, opzioni e dipendenze si leggono da [start.spring.io](https://start.spring.io), con
 `curl`, quando scegli la categoria. Le dipendenze si cercano scrivendo; quelle che non funzionano con la
@@ -275,18 +276,35 @@ progetto, nella cartella aperta o nelle sue sottocartelle dirette:
 | TypeScript | `tsconfig.json` | controllo dei tipi |
 | pip, uv, Poetry, Pipenv, PDM, Hatch, conda | `requirements.txt`, `pyproject.toml`, file di lock... | `main.py`, Django, pytest, installazione |
 
-### Versioni di Node e di Java
+### Versioni di Java, Node e npm
 
-Esegui, Versione di Node e Versione di Java elencano quelle installate e quelle da scaricare. La
-scelta finisce in `.devme` (`"node": "24.2.0"`, `"java": "21.0.2"`) e vale per i comandi avviati
-dall'editor. Senza una scelta valgono `.nvmrc` e `.node-version`, `.java-version` e `.sdkmanrc`,
-cercati dalla cartella del modulo fino alla radice; altrimenti ciò che c'è nel sistema. Se una
-versione richiesta manca, l'editor propone di scaricarla invece di usarne un'altra.
+Impostazioni, SDK (o Esegui, Gestisci le versioni) elenca JDK, Node e npm con versione, provenienza e
+percorso, e dice qual è la predefinita e quale usa il progetto. Da lì si scaricano, si aggiungono dal disco,
+si impostano come predefinite e si tolgono. Si cancella dal disco, dopo conferma, solo ciò che ha scaricato
+Fucina; di quelle aggiunte a mano si toglie la voce, quelle di nvm, SDKMAN e sistema non si toccano. Si usa
+anche da tastiera: Tab, frecce, Invio per la predefinita, Canc per togliere.
 
-Node si installa con [nvm](https://github.com/nvm-sh/nvm), che deve esserci già. I JDK sono Eclipse
-Temurin: l'editor ne controlla l'impronta SHA-256 e li mette in `~/.jdks`, come IntelliJ (su macOS in
-`~/Library/Java/JavaVirtualMachines`). Riconosce anche quelli di SDKMAN e del sistema. L'elenco dei
-download e i JDK si scaricano con `curl`.
+Esegui, Versione di Java, di Node o di npm sceglie quella del progetto. Vale la prima che c'è tra:
+
+1. la scelta in `.devme` (`"node": "24.2.0"`, `"java": "21.0.2"`, `"npm": "10.9.2"`); se due JDK hanno la
+   stessa versione, anche il distributore: `"corretto-21.0.2"`;
+2. `.nvmrc` e `.node-version`, `.java-version` e `.sdkmanrc`, cercati dalla cartella del modulo fino alla
+   radice;
+3. la predefinita;
+4. ciò che c'è nel sistema.
+
+Se una versione richiesta manca, l'editor propone di scaricarla invece di usarne un'altra.
+
+| Cosa si scarica | Da dove | Dove va |
+|---|---|---|
+| JDK | [Eclipse Temurin](https://adoptium.net), [Amazon Corretto](https://aws.amazon.com/corretto/), [Azul Zulu](https://www.azul.com/downloads/) | `~/.jdks`, come IntelliJ (su macOS `~/Library/Java/JavaVirtualMachines`), o dove vuoi |
+| Node | [nodejs.org](https://nodejs.org) | la cartella dei dati di Fucina, o dove vuoi |
+| npm | [registry.npmjs.org](https://registry.npmjs.org) | la cartella dei dati di Fucina, mai tra i pacchetti globali |
+
+La rete si usa solo quando apri "Scarica…". Ogni archivio si controlla con l'impronta pubblicata dalla
+fonte e si estrae accanto alla destinazione: se annulli o qualcosa non va, non resta niente. nvm non serve,
+ma le sue versioni si riconoscono, come i JDK di SDKMAN e del sistema. Se non scegli una versione di npm vale
+quella inclusa in Node; Fucina non controlla che le due vadano d'accordo. I download usano `curl` e `tar`.
 
 `mvnw` e `gradlew` hanno la precedenza sui programmi installati. Con pip le dipendenze vanno in
 `.venv`, creato se manca. "File corrente" esegue il file aperto: Python, JavaScript, TypeScript

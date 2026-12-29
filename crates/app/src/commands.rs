@@ -62,6 +62,7 @@ actions!(
         SearchInProject,
         ReplaceInProject,
         Format,
+        OpenSdks,
         OpenSettings,
         RunSelected,
         DebugSelected,
@@ -196,7 +197,7 @@ pub struct FilePluginCommand {
     pub path: std::path::PathBuf,
 }
 
-/// Mostra le versioni di Node o di Java.
+/// Mostra le versioni di Java, di Node o di npm.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct ChooseSdk {
@@ -211,11 +212,19 @@ pub struct UseSdk {
     pub version: Option<String>,
 }
 
+/// Apre la finestra che scarica una versione, con `version` già scelta se si può.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
-pub struct InstallSdk {
+pub struct DownloadSdk {
     pub kind: Kind,
-    pub version: String,
+    pub version: Option<String>,
+}
+
+/// Chiede una cartella con un JDK o un Node già installato.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct AddSdk {
+    pub kind: Kind,
 }
 
 /// Senza `shell` usa quella preferita, altrimenti la ricorda. Senza `directory`, nel progetto.
@@ -918,6 +927,22 @@ fn builtin() -> Vec<Command> {
         None,
         Box::new(ChooseSdk { kind: Kind::Node }),
     );
+    add(
+        "run.npm",
+        "Versione di npm…",
+        "Esegui",
+        None,
+        None,
+        Box::new(ChooseSdk { kind: Kind::Npm }),
+    );
+    add(
+        "run.sdks",
+        "Gestisci le versioni di Java e Node…",
+        "Esegui",
+        None,
+        None,
+        Box::new(OpenSdks),
+    );
     commands
 }
 
@@ -1196,6 +1221,8 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "run.edit",
                 "run.java",
                 "run.node",
+                "run.npm",
+                "run.sdks",
             ],
         ),
         (

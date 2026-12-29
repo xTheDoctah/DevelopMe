@@ -14,12 +14,15 @@ use gpui::{
 };
 
 use crate::{
+    commands::{AddSdk, DownloadSdk},
     creation::{self, Job, Progress},
+    dropdown::{Dropdown, Picked, Row as MenuRow},
     editor::Editor,
     generators::{self, Angular, Created, Order, Recipe, Vite},
     initializr::{self, BOOT, Dependency, JAVA, Metadata, Options},
     java_template::{Build, DEFAULT_GROUP, JavaProject},
-    sdk::{Kind, Sdks, major},
+    sdk::{Installed, Kind, Sdks, major},
+    sdk_actions,
     settings::Settings,
     templates::{Template, package_name},
     user_templates::{self, UserTemplate},
@@ -193,6 +196,8 @@ const FIELDS: usize = 9;
 pub enum Item {
     Field(usize),
     Choice(&'static str),
+    /// Una versione, in una tendina.
+    Menu(&'static str),
     Switch(&'static str),
 }
 
@@ -239,10 +244,13 @@ const DSLS: [(&str, &str); 2] = [("groovy", "Groovy"), ("kotlin", "Kotlin")];
 pub const BUILD: &str = "build";
 pub const DSL: &str = "dsl";
 pub const JDK: &str = "jdk";
-/// Il valore di [`JDK`] che lascia usare quello del sistema.
-const SYSTEM: &str = "system";
-/// Proposti anche se non ci sono: al primo avvio Fucina li scarica.
-const JDKS: [u64; 4] = [25, 21, 17, 11];
+pub const NODE: &str = "node";
+/// Le versioni, in un elenco a tendina, e il nome che ha nei test.
+const MENUS: [(&str, Kind, &str); 3] = [
+    (JDK, Kind::Java, "choice-jdk"),
+    (NODE, Kind::Node, "choice-node"),
+    (JAVA, Kind::Java, "choice-java"),
+];
 
 /// Le scelte fisse. Ogni categoria ha le proprie, così tornandoci si ritrovano.
 const CHOICES: [(&str, &[(&str, &str)]); 11] = [
@@ -334,6 +342,11 @@ pub struct NewProject {
     pub service: Service,
     /// Le generazioni dei JDK installati.
     pub jdks: Vec<u64>,
+    pub menus: BTreeMap<&'static str, Entity<Dropdown>>,
+    /// Il JDK e il Node scelti, come si scrivono in `.devme`. Vuoto: nessuna scelta.
+    picked: BTreeMap<&'static str, String>,
+    /// Java e Node del sistema, quando si sanno.
+    system: [Option<Installed>; 2],
     /// Gli identificatori delle dipendenze scelte, nell'ordine in cui lo sono state.
     pub chosen: Vec<String>,
     /// La riga su cui agisce Invio nella ricerca, e il testo cercato quando si è scelta.
@@ -409,6 +422,9 @@ impl NewProject {
             generator: 0,
             service: Service::Unknown,
             jdks: Vec::new(),
+            menus: BTreeMap::new(),
+            picked: BTreeMap::new(),
+            system: [None, None],
             chosen: Vec::new(),
             highlighted: None,
             searched: String::new(),
@@ -425,7 +441,16 @@ impl NewProject {
         if let Some(dsl) = this.choices.get_mut(DSL) {
             dsl.selected = 1;
         }
-        this.list_jdks(cx);
+        for (id, kind, selector) in MENUS {
+            let menu = cx.new(|cx| Dropdown::new(selector, cx));
+            let picked = cx.subscribe_in(&menu, window, move |this, _, picked, window, cx| {
+                this.menu_picked(id, kind, picked, window, cx)
+            });
+            this._fields_changed.push(picked);
+            this.menus.insert(id, menu);
+        }
+        this.list_sdks(cx);
+        this.find_system(cx);
         this.list_generators(&GENERATORS[0]);
         this
     }
@@ -458,30 +483,111 @@ impl NewProject {
         self.generator = position.unwrap_or(0);
     }
 
-    /// Legge i JDK installati e li propone, dal più recente.
-    pub fn list_jdks(&mut self, cx: &App) {
+    /// Legge le versioni installate e le mostra nelle tendine.
+    pub fn list_sdks(&mut self, cx: &mut Context<Self>) {
         let installed = self.tools.sdks.installed(Kind::Java);
         self.jdks = (installed.iter())
             .filter_map(|jdk| major(&jdk.version))
             .collect();
-        let mut all: Vec<_> = self.jdks.iter().copied().chain(JDKS).collect();
-        all.sort_by_key(|jdk| std::cmp::Reverse(*jdk));
-        all.dedup();
-        let named = all.into_iter().map(|jdk| {
-            let name = match self.jdks.contains(&jdk) {
-                true => jdk.to_string(),
-                false => format!("{jdk}, da scaricare"),
+        for (id, kind, _) in MENUS {
+            let rows = match (id, kind) {
+                (JAVA, _) => self.spring_rows(&installed),
+                (_, Kind::Java) => {
+                    sdk_actions::rows(kind, &self.tools.sdks, self.system[0].as_ref())
+                }
+                _ => sdk_actions::rows(kind, &self.tools.sdks, self.system[1].as_ref()),
             };
-            (jdk.to_string(), name)
-        });
-        let system = (SYSTEM.to_owned(), "Quello del sistema".to_owned());
-        let values = [system].into_iter().chain(named).collect();
-        let choice = Choice {
-            values,
-            selected: 0,
-            focus: cx.focus_handle(),
+            let value = self.value(id).to_owned();
+            self.menus[id].update(cx, |menu, cx| menu.show(rows, &value, cx));
+        }
+        cx.notify();
+    }
+
+    /// Le generazioni che offre il servizio, ognuna con il JDK che si userebbe.
+    fn spring_rows(&self, installed: &[Installed]) -> Vec<MenuRow> {
+        let Some(choice) = self.choices.get(JAVA) else {
+            return Vec::new();
         };
-        self.choices.insert(JDK, choice);
+        let versions = choice.values.iter().map(|(id, name)| {
+            let same = |jdk: &&Installed| major(&jdk.version) == major(id);
+            let detail = match installed.iter().find(same) {
+                Some(jdk) => format!("{} · {}", jdk.name(), jdk.home.display()),
+                None => "non installato".into(),
+            };
+            MenuRow::choice(id, name, detail)
+        });
+        versions.chain(sdk_actions::actions(Kind::Java)).collect()
+    }
+
+    fn find_system(&mut self, cx: &mut Context<Self>) {
+        let sdks = self.tools.sdks.clone();
+        let found = cx.background_spawn(async move {
+            [Kind::Java, Kind::Node].map(|kind| sdks.system_version(kind))
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| {
+                this.system = found;
+                this.list_sdks(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn menu_picked(
+        &mut self,
+        id: &'static str,
+        kind: Kind,
+        Picked(value): &Picked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match value.as_str() {
+            sdk_actions::DOWNLOAD => {
+                // Di Spring si sa già quale serve.
+                let version = (id == JAVA).then(|| self.value(JAVA).to_owned());
+                window.dispatch_action(Box::new(DownloadSdk { kind, version }), cx);
+            }
+            sdk_actions::ADD => window.dispatch_action(Box::new(AddSdk { kind }), cx),
+            value => self.pick(id, value, cx),
+        }
+    }
+
+    /// Sceglie una versione tra quelle di una tendina.
+    pub fn pick(&mut self, id: &'static str, value: &str, cx: &mut Context<Self>) {
+        match self.choices.get_mut(id) {
+            Some(choice) => {
+                let index = choice.values.iter().position(|(one, _)| one == value);
+                choice.selected = index.unwrap_or(choice.selected);
+            }
+            None => drop(self.picked.insert(id, value.to_owned())),
+        }
+        self.error = None;
+        self.list_sdks(cx);
+    }
+
+    /// Una versione appena scaricata o aggiunta: si sceglie da sola.
+    pub fn sdk_ready(&mut self, kind: Kind, sdk: &Installed, cx: &mut Context<Self>) {
+        let value = self.tools.sdks.choice(kind, sdk);
+        match kind {
+            Kind::Java if *self.current() == Generator::Spring => {
+                let version = major(&sdk.version).unwrap_or_default().to_string();
+                self.pick(JAVA, &version, cx);
+                if self.value(JAVA) != version {
+                    self.error = Some(format!("Spring Boot non offre Java {version}"));
+                }
+            }
+            Kind::Java => self.pick(JDK, &value, cx),
+            _ => self.pick(NODE, &value, cx),
+        }
+    }
+
+    /// La versione da scrivere in `.devme`, se la si è scelta e la categoria la usa.
+    fn written(&self, id: &'static str) -> Option<String> {
+        let value = self.value(id);
+        let shown = self.items().contains(&Item::Menu(id));
+        (shown && !value.is_empty()).then(|| value.to_owned())
     }
 
     pub fn current(&self) -> &Generator {
@@ -562,7 +668,7 @@ impl NewProject {
                 if self.value(BUILD) == "gradle" {
                     items.push(Item::Choice(DSL));
                 }
-                items.extend([Item::Choice(JDK), Item::Switch(SAMPLE)]);
+                items.extend([Item::Menu(JDK), Item::Switch(SAMPLE)]);
                 if self.value(BUILD) != "none" {
                     items.push(Item::Switch(ADVANCED));
                     if self.is_on(ADVANCED) {
@@ -577,7 +683,10 @@ impl NewProject {
             Generator::Spring => {
                 if let Service::Ready(found) = &self.service {
                     items.extend([GROUP, ARTIFACT, PACKAGE].map(Item::Field));
-                    items.extend(found.choices.iter().map(|one| Item::Choice(one.id)));
+                    items.extend(found.choices.iter().map(|one| match one.id {
+                        JAVA => Item::Menu(JAVA),
+                        id => Item::Choice(id),
+                    }));
                     items.push(Item::Field(SEARCH));
                 }
             }
@@ -595,6 +704,17 @@ impl NewProject {
             Generator::Svelte => items.push(Item::Choice("svelte-script")),
             Generator::Empty | Generator::FastApi | Generator::User(_) => {}
         }
+        if matches!(
+            self.current(),
+            Generator::JavaScript
+                | Generator::TypeScript
+                | Generator::Angular
+                | Generator::React
+                | Generator::Vue
+                | Generator::Svelte
+        ) {
+            items.push(Item::Menu(NODE));
+        }
         if self.installs().is_some() {
             items.push(Item::Switch(INSTALL));
         }
@@ -605,6 +725,7 @@ impl NewProject {
         match item {
             Item::Field(field) => self.fields[field].focus_handle(cx),
             Item::Choice(id) => self.choices[id].focus.clone(),
+            Item::Menu(id) => self.menus[id].focus_handle(cx),
             Item::Switch(id) => self.switches[id].focus.clone(),
         }
     }
@@ -634,6 +755,9 @@ impl NewProject {
     }
 
     pub fn value(&self, id: &str) -> &str {
+        if let Some(value) = self.picked.get(id) {
+            return value;
+        }
         let choice = self.choices.get(id);
         let value = choice.and_then(|choice| choice.values.get(choice.selected));
         value.map_or("", |(id, _)| id)
@@ -743,6 +867,7 @@ impl NewProject {
             });
         }
         self.service = Service::Ready(found);
+        self.list_sdks(cx);
     }
 
     pub fn dependencies(&self) -> &[Dependency] {
@@ -909,6 +1034,7 @@ impl NewProject {
             build: self.build(),
             group: self.text(GROUP, cx),
             artifact: self.text(ARTIFACT, cx),
+            // Con il predefinito non si sa quale sarà: come sempre, la più diffusa.
             jdk: major(self.value(JDK)),
             sample: self.is_on(SAMPLE),
         };
@@ -948,6 +1074,8 @@ impl NewProject {
             root,
             git: self.is_on(GIT),
             sdks: self.tools.sdks.clone(),
+            java: self.written(JDK),
+            node: self.written(NODE),
             programs: self.tools.programs.clone(),
         })
     }
@@ -1170,10 +1298,12 @@ impl NewProject {
     pub fn keep_focus(&self, window: &Window, cx: &mut Context<Self>) {
         let fields = (0..FIELDS).map(Item::Field);
         let choices = self.choices.keys().map(|id| Item::Choice(id));
+        let menus = self.menus.keys().map(|id| Item::Menu(id));
         let switches = self.switches.keys().map(|id| Item::Switch(id));
         let items = self.items();
         let lost = fields
             .chain(choices)
+            .chain(menus)
             .chain(switches)
             .any(|item| !items.contains(&item) && self.focus_of(item, cx).is_focused(window));
         if lost {

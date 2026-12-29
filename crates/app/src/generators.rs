@@ -57,6 +57,9 @@ pub struct Order {
     pub root: PathBuf,
     pub git: bool,
     pub sdks: Sdks,
+    /// Le versioni scelte per il progetto, da scrivere in `.devme`.
+    pub java: Option<String>,
+    pub node: Option<String>,
     /// Dove cercare i programmi, oltre alle versioni di Node di nvm.
     pub programs: Vec<PathBuf>,
 }
@@ -180,11 +183,19 @@ fn fill(control: &Control, order: &Order, work: &Path) -> Result<PathBuf, String
 }
 
 fn npx(control: &Control, order: &Order, arguments: &[String], work: &Path) -> Result<(), String> {
-    // Il progetto non c'è ancora, e quindi non chiede una versione.
-    let tools = order
-        .sdks
-        .environment(work, work, "npx")
-        .unwrap_or_default();
+    // Il progetto non c'è ancora: la versione è quella scelta nella finestra.
+    let chosen = ProjectFile {
+        node: order.node.clone(),
+        ..ProjectFile::default()
+    };
+    let tools = (order.sdks).environment_for(&chosen, work, work, "npx");
+    let tools = tools.map_err(|missing| {
+        format!(
+            "serve {} {}, che non è installato",
+            missing.kind.title(),
+            missing.version
+        )
+    })?;
     let chosen = tools.iter().find(|(name, _)| name == "PATH");
     let mut folders: Vec<_> = chosen
         .map(|(_, path)| env::split_paths(path).collect())
@@ -200,7 +211,7 @@ fn npx(control: &Control, order: &Order, arguments: &[String], work: &Path) -> R
     };
     let program = program.filter(|_| find_program("node", &folders).is_some());
     let program = program.ok_or(
-        "serve Node, che non è installato: si scarica da nodejs.org, oppure con nvm. Senza Node e \
+        "serve Node, che non è installato: scegli «Scarica Node…» tra le versioni. Senza Node e \
          senza rete puoi creare Angular scegliendo «Minimo, senza rete», o gli altri linguaggi",
     )?;
     let path = env::join_paths(&folders).map_err(|error| error.to_string())?;
@@ -267,9 +278,8 @@ fn describe(order: &Order, ready: &Path) -> Result<(), String> {
     let mut file = ProjectFile::load(ready)?;
     file.name = order.name.clone();
     file.detect(ready);
-    if let Recipe::Java(JavaProject { jdk: Some(jdk), .. }) = &order.recipe {
-        file.java = Some(jdk.to_string());
-    }
+    file.java = order.java.clone().or(file.java);
+    file.node = order.node.clone().or(file.node);
     if let Recipe::Spring { parameters, .. } = &order.recipe {
         let value = |wanted: &str| {
             let found = parameters.iter().find(|(name, _)| *name == wanted);
@@ -383,12 +393,14 @@ mod tests {
             name: "a".into(),
             root: folder.path().join("a"),
             git: false,
+            java: None,
+            node: None,
             sdks,
             programs: Vec::new(),
         };
         // Con Node nel `PATH` di chi esegue i test, `environment` non aggiunge nulla.
         let error = make(&Control::detached(), &order).unwrap_err();
-        assert!(error.contains("nodejs.org"), "{error}");
+        assert!(error.contains("Scarica Node"), "{error}");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 }

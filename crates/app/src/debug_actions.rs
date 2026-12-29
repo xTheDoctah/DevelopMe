@@ -194,6 +194,7 @@ impl Workspace {
             || self.prompt.is_some()
             || self.run_settings.is_some()
             || self.new_project.is_some()
+            || self.downloading.is_some()
             || self.compare.is_some()
             || self.merge.is_some()
             || self.clone.is_some();
