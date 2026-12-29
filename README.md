@@ -675,8 +675,9 @@ configurazione del sistema (`~/.config` su Linux).
 
 ## Aggiornamenti
 
-All'avvio e una volta al giorno Fucina chiede a GitHub se c'è una nuova versione, e lo dice nella
-barra di stato. Un clic la installa: scarica il pacchetto adatto, ne controlla l'impronta, prova che
+All'avvio e una volta al giorno Fucina chiede a GitHub se c'è una nuova versione. All'avvio propone
+subito di installarla; altrimenti, o se scegli «Più tardi», lo dice nella barra di stato, dove basta
+un clic. Se accetti scarica il pacchetto adatto, ne controlla l'impronta, prova che
 si avvii e solo allora sostituisce il programma. Si usa dal riavvio successivo. Dove Fucina è stata
 installata da `.deb` o `.rpm` il sistema chiede la password.
 

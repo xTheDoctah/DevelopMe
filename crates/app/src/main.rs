@@ -173,7 +173,7 @@ fn main() {
         let opening = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut workspace = Workspace::new(path, plugins, window, cx);
-                workspace.watch_updates(cx);
+                workspace.watch_updates(window, cx);
                 workspace
             })
         });

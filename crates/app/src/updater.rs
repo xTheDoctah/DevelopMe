@@ -59,6 +59,17 @@ enum State {
     Ready(String),
 }
 
+/// Chi ha voluto il controllo, da cui dipende come dirne l'esito.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Trigger {
+    /// All'avvio: una nuova versione si propone subito.
+    Startup,
+    /// Una volta al giorno: solo la barra di stato, per non interrompere.
+    Daily,
+    /// L'utente, dal menu.
+    User,
+}
+
 pub struct Updater {
     /// Letto all'avvio: dopo la sostituzione il sistema non lo sa più dire.
     program: Option<PathBuf>,
@@ -414,27 +425,33 @@ fn launch(program: &Path) -> io::Result<()> {
 
 impl Workspace {
     /// All'avvio e poi una volta al giorno. Se qualcosa non va, tace.
-    pub fn watch_updates(&mut self, cx: &mut Context<Self>) {
+    pub fn watch_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(program) = self.updater.program.clone() else {
             return;
         };
         if is_built_here(&program) {
             return;
         }
-        // Su Windows la versione precedente si può cancellare solo adesso.
+        // Su Windows la versione precedente si può cancellare solo adesso, quando si è chiusa.
         let old = beside(&program, "vecchia");
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
-            cx.background_spawn(async move { remove(&old) }).await;
+        let timer = cx.background_executor().timer(Duration::from_secs(5));
+        cx.background_spawn(async move {
+            timer.await;
+            remove(&old);
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut trigger = Trigger::Startup;
             loop {
-                let asked = this.update(cx, |this, cx| {
+                let asked = this.update_in(cx, |this, window, cx| {
                     if cx.global::<Settings>().preferences().check_updates {
-                        this.look_for_update(false, cx);
+                        this.look_for_update(trigger, window, cx);
                     }
                 });
                 if asked.is_err() {
                     break;
                 }
+                trigger = Trigger::Daily;
                 cx.background_executor().timer(EVERY).await;
             }
         })
@@ -443,25 +460,27 @@ impl Workspace {
 
     pub fn check_updates(&mut self, _: &CheckUpdates, window: &mut Window, cx: &mut Context<Self>) {
         match self.updater.state {
-            State::Idle => self.look_for_update(true, cx),
+            State::Idle => self.look_for_update(Trigger::User, window, cx),
             _ => self.update_clicked(window, cx),
         }
     }
 
-    fn look_for_update(&mut self, asked: bool, cx: &mut Context<Self>) {
+    fn look_for_update(&mut self, trigger: Trigger, window: &mut Window, cx: &mut Context<Self>) {
         if self.updater.state != State::Idle {
             return;
         }
         self.updater.state = State::Checking;
-        if asked {
+        if trigger == Trigger::User {
             self.show("Cerco aggiornamenti…", false, cx);
         }
         let folders = self.formatters.clone();
         let found = cx.background_spawn(async move { latest(&folders) });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let found = found.await;
-            this.update(cx, |this, cx| this.update_found(found, asked, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                this.update_found(found, trigger, window, cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -469,9 +488,11 @@ impl Workspace {
     pub fn update_found(
         &mut self,
         found: Result<Release, String>,
-        asked: bool,
+        trigger: Trigger,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = trigger == Trigger::User;
         self.updater.state = State::Idle;
         match found {
             Ok(release) if is_newer(&release.version) => {
@@ -480,6 +501,9 @@ impl Workspace {
                     self.show(text, false, cx);
                 }
                 self.updater.state = State::Available(release);
+                if trigger == Trigger::Startup {
+                    self.update_clicked(window, cx);
+                }
             }
             Ok(_) if asked => self.show(format!("Fucina {CURRENT} è aggiornata"), false, cx),
             Err(error) if asked => {
@@ -694,20 +718,38 @@ mod tests {
     fn a_new_version_shows_in_the_status_bar(cx: &mut gpui::TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let (workspace, cx) = crate::tests::open(None, Default::default(), &folder, cx);
-        workspace.update(cx, |workspace, cx| {
+        workspace.update_in(cx, |workspace, window, cx| {
             let found = |version: &str| Release {
                 version: version.into(),
                 files: Vec::new(),
                 with_account: None,
             };
-            workspace.update_found(Ok(found(CURRENT)), true, cx);
+            workspace.update_found(Ok(found(CURRENT)), Trigger::User, window, cx);
             assert_eq!(workspace.update_status(), None);
-            workspace.update_found(Err("rete assente".into()), false, cx);
+            workspace.update_found(Err("rete assente".into()), Trigger::Startup, window, cx);
             assert_eq!(workspace.update_status(), None);
-            workspace.update_found(Ok(found("999.0.0")), false, cx);
+            workspace.update_found(Ok(found("999.0.0")), Trigger::Daily, window, cx);
             assert_eq!(workspace.update_status().unwrap(), "Aggiorna a 999.0.0");
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("update").is_some());
+        assert!(!cx.has_pending_prompt());
+
+        // All'avvio si propone da sola; se si rimanda, resta nella barra di stato.
+        workspace.update_in(cx, |workspace, window, cx| {
+            let release = Release {
+                version: "999.0.0".into(),
+                files: Vec::new(),
+                with_account: None,
+            };
+            workspace.update_found(Ok(release), Trigger::Startup, window, cx);
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Più tardi");
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| {
+            assert!(!workspace.prompting);
+            assert_eq!(workspace.update_status().unwrap(), "Aggiorna a 999.0.0");
+        });
     }
 }
