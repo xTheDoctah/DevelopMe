@@ -40,6 +40,8 @@ jobs:
           - { os: windows-latest, name: windows }
           - { os: macos-latest, name: macos }
     runs-on: ${{ matrix.os }}
+    # I Mac di GitHub possono mancare: la release esce lo stesso, senza il pacchetto per macOS.
+    continue-on-error: ${{ matrix.name == 'macos' }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -94,7 +96,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
+    # Anche se manca quello per macOS: gli altri pacchetti li controlla il primo passo.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.version.result == 'success' }}
     needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
@@ -104,6 +107,18 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Pacchetti obbligatori
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          ls -l
+          test -f "fucina_${VERSION}_amd64.deb"
+          test -f "fucina-$VERSION-1.x86_64.rpm"
+          test -f "fucina-$VERSION-linux-x64.tar.gz"
+          test -f "fucina-$VERSION-windows-x64-setup.exe"
+          test -f "fucina-$VERSION-windows-x64.zip"
+          test -f "fucina-$VERSION-macos-universal.dmg" || echo "::warning::Manca il pacchetto per macOS"
       - name: Pubblica la release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,5 +126,10 @@ jobs:
         run: |
           cd dist
           sha256sum -- * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            --title "Fucina ${GITHUB_REF_NAME#v}" -- *
+          # Rieseguendo solo macOS, il suo pacchetto si aggiunge alla release già uscita.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber -- *
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --title "Fucina ${GITHUB_REF_NAME#v}" -- *
+          fi
