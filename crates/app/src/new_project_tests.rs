@@ -269,12 +269,15 @@ fn a_spring_project_is_created_with_the_keyboard(cx: &mut TestAppContext) {
         "dependencies=web%2Ch2",
         "User-Agent: fucina/",
     ] {
-        assert!(request.contains(wanted), "{request}");
+        // Secondo la versione, curl scrive `%2C` o `%2c`.
+        let found = request.to_lowercase().contains(&wanted.to_lowercase());
+        assert!(found, "{request}");
     }
+    let sent = requests.concat().to_lowercase();
     let home = dirs::home_dir().unwrap().display().to_string();
     let place = folder.path().display().to_string();
     for private in [home.as_str(), &place, &place.replace('/', "%2F")] {
-        assert!(!requests.concat().contains(private), "{requests:?}");
+        assert!(!sent.contains(&private.to_lowercase()), "{requests:?}");
     }
 }
 
