@@ -16,9 +16,9 @@ use gpui::{
 use crate::{
     clone_project::{CloneEvent, CloneView, Source},
     commands::{
-        CloneProject, CloseFolder, CloseTab, CopyText, FileAction, FileCommand, Find, FindNext,
-        FindPrevious, ForgetProject, Indent, Move, New, NewProject, Newline, NextTab, OpenFolder,
-        OpenRecent, Outdent, PreviousTab, Replace, Save, SaveAll, SaveAs,
+        self, CloneProject, CloseFolder, CloseTab, CopyText, FileAction, FileCommand, Find,
+        FindNext, FindPrevious, ForgetProject, Indent, Move, New, NewProject, Newline, NextTab,
+        OpenFolder, OpenRecent, Outdent, PreviousTab, Replace, Save, SaveAll, SaveAs,
     },
     context_menu::MenuItem,
     docks::hint,
@@ -71,7 +71,7 @@ impl StartScreen {
 
 /// I progetti che ci sono ancora: un disco può essere solo scollegato, quindi gli altri
 /// si nascondono senza dimenticarli.
-fn existing_projects(cx: &App) -> Vec<PathBuf> {
+pub fn existing_projects(cx: &App) -> Vec<PathBuf> {
     let mut recent = cx.global::<Settings>().recent_projects();
     recent.retain(|path| path.is_dir());
     recent
@@ -163,6 +163,7 @@ impl Workspace {
         if let Err(error) = cx.global::<Settings>().forget_project(&action.path) {
             self.show(error, true, cx);
         }
+        commands::set_system_menus(cx);
         let recent = existing_projects(cx);
         if let Some(start) = &mut self.start {
             start.recent = recent;

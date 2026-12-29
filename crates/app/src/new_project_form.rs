@@ -10,6 +10,7 @@ use gpui::{
 use crate::{
     commands::{Indent, Move, Newline, Outdent},
     generators::command_line,
+    icons::{self, icon},
     initializr::{BOOT, Dependency, JAVA},
     java_template::{Build, DEFAULT_RELEASE},
     new_project::{
@@ -84,6 +85,7 @@ impl NewProject {
                 let header = (title != last).then_some(title);
                 last = title;
                 let selector = format!("template-{}", generator.id());
+                let (source, tint) = icons::generator_icon(generator, colors);
                 // Titolo e voce insieme: così la posizione è quella della categoria.
                 div()
                     .flex_none()
@@ -101,7 +103,9 @@ impl NewProject {
                             .px_3()
                             .py(px(5.))
                             .rounded(px(4.))
-                            .truncate()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .cursor_pointer()
                             .map(|row| match index == self.generator {
                                 true => row.bg(colors.selection),
@@ -110,7 +114,8 @@ impl NewProject {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.choose_generator(index, cx)),
                             )
-                            .child(generator.title()),
+                            .child(icon(source, 16., tint))
+                            .child(div().min_w_0().truncate().child(generator.title())),
                     )
             })
             .collect();

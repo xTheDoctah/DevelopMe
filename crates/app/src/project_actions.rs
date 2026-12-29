@@ -1,18 +1,44 @@
 //! Creare, aprire e riconoscere i progetti.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gpui::{Context, Focusable, Pixels, Point, Window, prelude::*};
+use gpui::{App, Context, Focusable, Pixels, Point, Window, prelude::*};
 
 use crate::{
-    commands::{DetectProject, NewProject},
+    commands::{DetectProject, NewProject, OpenRecent, RecentProjects},
     context_menu::MenuItem,
     detect,
     docks::PROJECT,
     new_project::{NewProject as NewProjectView, NewProjectEvent, Tools},
+    palette::PaletteItem,
     project::{self, ProjectFile},
-    workspace::Workspace,
+    start_screen::existing_projects,
+    workspace::{Workspace, folder_name},
 };
+
+/// La cartella che contiene `path`, abbreviata: distingue i progetti con lo stesso nome.
+fn short_place(path: &Path) -> String {
+    const MOST: usize = 40;
+    let parent = path.parent().unwrap_or(path);
+    let home = dirs::home_dir().and_then(|home| parent.strip_prefix(home).ok());
+    let place = match home {
+        Some(inside) => Path::new("~").join(inside).display().to_string(),
+        None => parent.display().to_string(),
+    };
+    match place.chars().count() {
+        ..=MOST => place,
+        // Conta di più la fine.
+        count => format!("…{}", place.chars().skip(count - MOST).collect::<String>()),
+    }
+}
+
+/// La voce di un menu che apre un progetto recente.
+pub fn recent_item(path: &Path) -> Option<MenuItem> {
+    let (name, detail) = (folder_name(path), short_place(path));
+    let path = path.to_owned();
+    let item = MenuItem::new(&format!("recent-{name}"), name, OpenRecent { path });
+    item.map(|item| item.detail(detail))
+}
 
 impl Workspace {
     pub fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,11 +130,42 @@ impl Workspace {
         }
     }
 
+    /// I progetti recenti, senza quello aperto.
+    pub fn other_projects(&self, cx: &App) -> Vec<PathBuf> {
+        let current = self.project(cx);
+        let mut recent = existing_projects(cx);
+        recent.retain(|path| Some(path) != current.as_ref());
+        recent
+    }
+
+    /// Dalla ricerca dei comandi, dove non c'è un menu da cui aprirli di lato.
+    pub fn choose_recent(
+        &mut self,
+        _: &RecentProjects,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let recent = self.other_projects(cx).into_iter();
+        let items: Vec<_> = recent
+            .map(|path| PaletteItem {
+                title: folder_name(&path).into(),
+                source: short_place(&path).into(),
+                action: Box::new(OpenRecent { path }),
+            })
+            .collect();
+        if items.is_empty() {
+            return self.show("Nessun altro progetto recente", false, cx);
+        }
+        self.close_overlays(window, cx);
+        self.show_palette(items, "Progetti recenti", window, cx);
+    }
+
     pub fn project_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let open = self.tree.is_some();
         let items = vec![
             MenuItem::known("file.new-project", true, cx),
             MenuItem::known("file.open-folder", true, cx),
+            MenuItem::known("file.recent", true, cx),
             MenuItem::known("file.clone", true, cx),
             None,
             MenuItem::known("file.detect-project", open, cx),

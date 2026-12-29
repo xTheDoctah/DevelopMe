@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path, process::Command};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 
 use crate::{
     settings::Settings,
@@ -188,4 +188,75 @@ fn repositories_are_listed_and_chosen(cx: &mut TestAppContext) {
     click("clone-start", cx);
     let root = folder.path().join("lavoro/negozio");
     wait_until(cx, |cx| project(&workspace, cx).as_ref() == Some(&root));
+}
+
+#[gpui::test]
+fn recent_projects_open_beside_the_menus(cx: &mut TestAppContext) {
+    let (config, folder) = (temporary(), temporary());
+    // Due con lo stesso nome.
+    let roots = ["uno", "due", "tre", "altri/uno"].map(|name| folder.path().join(name));
+    for root in &roots {
+        fs::create_dir_all(root).unwrap();
+    }
+    let (workspace, cx) = open(Some(&roots[0]), all_plugins(), &config, cx);
+    let point_at = |selector: &'static str, cx: &mut VisualTestContext| {
+        let place = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_mouse_move(place, None, Modifiers::default());
+        cx.run_until_parked();
+    };
+    click("project", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("submenu").is_none());
+    point_at("item-file.recent", cx);
+    assert!(
+        cx.debug_bounds("item-recent-none").is_some(),
+        "non ce ne sono altri"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("submenu").is_none());
+    workspace.update_in(cx, |workspace, window, cx| {
+        for root in &roots[1..] {
+            workspace.open_project(root, window, cx);
+        }
+    });
+
+    // Si apre passandoci sopra, di fianco, e si chiude passando su un'altra voce.
+    click("project", cx);
+    cx.run_until_parked();
+    point_at("item-file.recent", cx);
+    let row = cx.debug_bounds("item-file.recent").unwrap();
+    assert!(cx.debug_bounds("submenu").unwrap().left() >= row.right() - px(1.));
+    let (two, three) = ("item-recent-due", "item-recent-tre");
+    assert!(cx.debug_bounds(three).unwrap().top() < cx.debug_bounds(two).unwrap().top());
+    point_at(two, cx);
+    assert!(cx.debug_bounds("submenu").is_some());
+    point_at("item-file.clone", cx);
+    assert!(cx.debug_bounds("submenu").is_none());
+    point_at("item-file.recent", cx);
+    click(two, cx);
+    cx.run_until_parked();
+    assert_eq!(project(&workspace, cx).as_ref(), Some(&roots[1]));
+    assert!(cx.debug_bounds("submenu").is_none());
+
+    // Con un clic, e anche dove lo spazio è poco.
+    cx.simulate_resize(size(px(420.), px(300.)));
+    cx.run_until_parked();
+    click("project", cx);
+    cx.run_until_parked();
+    click("item-file.recent", cx);
+    cx.run_until_parked();
+    let submenu = cx.debug_bounds("submenu").unwrap();
+    assert!(submenu.left() >= px(0.) && submenu.right() <= px(420.));
+    assert!(submenu.top() >= px(0.) && submenu.bottom() <= px(300.));
+    click(three, cx);
+    cx.run_until_parked();
+    assert_eq!(project(&workspace, cx).as_ref(), Some(&roots[2]));
+
+    // Dalla ricerca dei comandi si possono cercare.
+    cx.dispatch_action(crate::commands::RecentProjects);
+    cx.simulate_input("due");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(project(&workspace, cx).as_ref(), Some(&roots[1]));
 }

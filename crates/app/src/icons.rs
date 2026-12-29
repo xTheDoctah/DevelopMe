@@ -7,7 +7,7 @@ use gpui::{
     px, rgba, size, svg,
 };
 
-use crate::{settings::Settings, theme::Colors};
+use crate::{new_project::Generator, settings::Settings, theme::Colors};
 
 macro_rules! icon {
     ($($path:literal),*) => {
@@ -95,6 +95,66 @@ pub const SETTINGS: &str = icon!(
     "M10.2 8a2.2 2.2 0 1 1-4.4 0a2.2 2.2 0 0 1 4.4 0z"
 );
 
+pub const WARNING: &str = icon!("M8 2.2L14.4 13.4H1.6z", "M8 6.4v3.4", "M8 11.6v.01");
+pub const INFO: &str = icon!(
+    "M14 8a6 6 0 1 1-12 0a6 6 0 0 1 12 0z",
+    "M8 7.4v3.6",
+    "M8 5v.01"
+);
+
+// Linguaggi e framework, richiamati con pochi tratti.
+pub const JAVA: &str = icon!(
+    "M3 7.2h7.6v3.4a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z",
+    "M10.6 8.2h1a1.7 1.7 0 0 1 0 3.4h-1.1",
+    "M5.4 2c-1 1.2 1 1.8 0 3",
+    "M8.2 2c-1 1.2 1 1.8 0 3"
+);
+pub const PYTHON: &str = icon!(
+    "M8 4.8H3.6c-1.2 0-1.9 1-1.9 2.6s.7 2.8 1.9 2.8h1.2V9.6c0-1 .7-1.6 1.6-1.6h3c.9 0 1.6-.7 1.6-1.6V3.6c0-1.2-1.2-1.9-3-1.9s-3 .7-3 1.9v1.2",
+    "M8 11.2h4.4c1.2 0 1.9-1 1.9-2.6s-.7-2.8-1.9-2.8h-1.2",
+    "M5 10.2v2.2c0 1.2 1.2 1.9 3 1.9s3-.7 3-1.9v-1.2"
+);
+pub const JAVASCRIPT: &str = icon!(
+    "M2 2h12v12H2z",
+    "M7 7v3.7a1.4 1.4 0 0 1-2.7.4",
+    "M12 7.8c-.8-1.2-2.8-.9-2.7.4c.1 1.4 2.8.8 2.8 2.3c0 1.4-2.2 1.7-3 .4"
+);
+pub const TYPESCRIPT: &str = icon!(
+    "M2 2h12v12H2z",
+    "M3.9 7h3.8",
+    "M5.8 7v5",
+    "M12 7.8c-.8-1.2-2.8-.9-2.7.4c.1 1.4 2.8.8 2.8 2.3c0 1.4-2.2 1.7-3 .4"
+);
+pub const RUST: &str = icon!(
+    "M13 8a5 5 0 1 1-10 0a5 5 0 0 1 10 0z",
+    "M8 1.4V3M8 13v1.6M1.4 8H3M13 8h1.6M3.3 3.3l1.1 1.1M11.6 11.6l1.1 1.1M3.3 12.7l1.1-1.1M11.6 4.4l1.1-1.1",
+    "M6.4 10.4V5.8h2a1.3 1.3 0 0 1 0 2.6h-2M8.4 8.4l1.4 2"
+);
+pub const SPRING: &str = icon!(
+    "M13.4 2.2c.9 6-1.5 10.2-6 10.2a4.3 4.3 0 0 1-4.3-4.3c0-4.3 6.3-2.6 10.3-5.9z",
+    "M2.4 14c1.8-3 4.4-5.2 7.6-6.4"
+);
+pub const ANGULAR: &str = icon!(
+    "M8 1.5l5.9 2.1-.9 7.5L8 14.5l-5-3.4-.9-7.5z",
+    "M5.3 10.6L8 4.5l2.7 6.1",
+    "M6.3 8.7h3.4"
+);
+pub const REACT: &str = icon!(
+    "M14.4 8A6.4 2.5 0 1 1 1.6 8A6.4 2.5 0 1 1 14.4 8z",
+    "M11.2 13.54A6.4 2.5 60 1 1 4.8 2.46A6.4 2.5 60 1 1 11.2 13.54z",
+    "M4.8 13.54A6.4 2.5 -60 1 1 11.2 2.46A6.4 2.5 -60 1 1 4.8 13.54z",
+    "M8 8v.01"
+);
+pub const VUE: &str = icon!("M1.4 2.8h3L8 9l3.6-6.2h3L8 14z", "M6.2 2.8L8 5.9l1.8-3.1");
+pub const SVELTE: &str = icon!(
+    "M12.3 6.2c.5-3-2.5-4.7-4.7-3.2L4.9 4.8C2.2 6.6 3.9 10 6.8 9.2l3-1.9",
+    "M3.7 9.8c-.5 3 2.5 4.7 4.7 3.2l2.7-1.8c2.7-1.8 1-5.2-1.9-4.4l-3 1.9"
+);
+pub const FASTAPI: &str = icon!(
+    "M14.2 8a6.2 6.2 0 1 1-12.4 0a6.2 6.2 0 0 1 12.4 0z",
+    "M8.8 4L5.4 8.7h2.4L7.2 12l3.4-4.7H8.2z"
+);
+
 const TEXT: &str = icon!("M3 3h10", "M3 6.3h10", "M3 9.7h10", "M3 13h6");
 const CODE: &str = icon!(
     "M4.8 4.5L1.5 8l3.3 3.5",
@@ -125,7 +185,7 @@ const IGNORED: &str = icon!(
 );
 
 /// I nomi con cui un tema indica le icone: non vanno cambiati.
-const NAMES: [(&str, &str); 38] = [
+const NAMES: [(&str, &str); 51] = [
     ("folder", PROJECT),
     ("plus", PLUS),
     ("terminal", TERMINAL),
@@ -164,6 +224,19 @@ const NAMES: [(&str, &str); 38] = [
     ("markdown", MARKDOWN),
     ("image", IMAGE),
     ("ignored", IGNORED),
+    ("warning", WARNING),
+    ("info", INFO),
+    ("java", JAVA),
+    ("python", PYTHON),
+    ("javascript", JAVASCRIPT),
+    ("typescript", TYPESCRIPT),
+    ("rust", RUST),
+    ("spring", SPRING),
+    ("angular", ANGULAR),
+    ("react", REACT),
+    ("vue", VUE),
+    ("svelte", SVELTE),
+    ("fastapi", FASTAPI),
 ];
 
 /// L'icona inclusa con questo nome.
@@ -227,6 +300,26 @@ pub fn file_icon(path: &Path, cx: &App) -> (String, Rgba) {
         chosen_source.unwrap_or_else(|| source.to_owned()),
         chosen.and_then(|file| file.color).unwrap_or(color),
     )
+}
+
+/// Icona e colore di una categoria di Nuovo progetto.
+pub fn generator_icon(generator: &Generator, colors: Colors) -> (&'static str, Rgba) {
+    let pick = |dark, light| rgba(if colors.is_dark() { dark } else { light });
+    match generator {
+        Generator::Java => (JAVA, pick(0xf0913aff, 0xc2570cff)),
+        Generator::Python => (PYTHON, pick(0x5a9fd4ff, 0x306998ff)),
+        Generator::JavaScript => (JAVASCRIPT, pick(0xe8d44dff, 0x9a7d00ff)),
+        Generator::TypeScript => (TYPESCRIPT, pick(0x5b9be0ff, 0x3178c6ff)),
+        Generator::Rust => (RUST, pick(0xdea584ff, 0xa5532bff)),
+        Generator::Spring => (SPRING, pick(0x77bc43ff, 0x4f8f22ff)),
+        Generator::Angular => (ANGULAR, pick(0xf0506eff, 0xc3002fff)),
+        Generator::React => (REACT, pick(0x61dafbff, 0x087ea4ff)),
+        Generator::Vue => (VUE, pick(0x42b883ff, 0x2a8a5fff)),
+        Generator::Svelte => (SVELTE, pick(0xff6a3dff, 0xd93a00ff)),
+        Generator::FastApi => (FASTAPI, pick(0x2bb8a6ff, 0x00796bff)),
+        Generator::Empty | Generator::User(_) => (PROJECT, colors.muted),
+        Generator::SaveTemplate => (PLUS, colors.muted),
+    }
 }
 
 fn included_file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {

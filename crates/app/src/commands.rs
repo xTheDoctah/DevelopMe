@@ -9,7 +9,10 @@ use gpui::{
     NoAction, OperatingSystem, actions,
 };
 
-use crate::{clone_project::Source, sdk::Kind, settings::Settings};
+use crate::{
+    clone_project::Source, sdk::Kind, settings::Settings, start_screen::existing_projects,
+    workspace::folder_name,
+};
 
 actions!(
     editor,
@@ -44,6 +47,7 @@ actions!(
         New,
         Open,
         NewProject,
+        RecentProjects,
         OpenFolder,
         CloseFolder,
         DetectProject,
@@ -422,6 +426,14 @@ fn builtin() -> Vec<Command> {
         None,
         None,
         Box::new(OpenFolder),
+    );
+    add(
+        "file.recent",
+        "Progetti recenti",
+        "File",
+        None,
+        None,
+        Box::new(RecentProjects),
     );
     add(
         "file.clone",
@@ -1108,11 +1120,25 @@ pub fn apply(cx: &mut App) {
     cx.bind_keys(bindings);
     cx.global_mut::<Settings>().problems.extend(problems);
 
+    set_system_menus(cx);
+}
+
+/// La barra dei menu di macOS. Va rifatta quando cambiano i progetti recenti.
+pub fn set_system_menus(cx: &mut App) {
+    let recent: Vec<_> = existing_projects(cx)
+        .into_iter()
+        .map(|path| MenuItem::action(folder_name(&path), OpenRecent { path }))
+        .collect();
+    let mut recent = Some(recent).filter(|recent| !recent.is_empty());
     let menus: Vec<_> = menus(cx)
         .into_iter()
         .map(|(title, commands)| {
             Menu::new(title).items(commands.into_iter().map(|command| match command {
                 None => MenuItem::separator(),
+                Some(command) if command.id == "file.recent" && recent.is_some() => {
+                    let items = recent.take().unwrap_or_default();
+                    MenuItem::submenu(Menu::new(command.title.clone()).items(items))
+                }
                 Some(command) => MenuItem::Action {
                     name: command.title.clone().into(),
                     action: command.action.boxed_clone(),
@@ -1149,6 +1175,7 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
             &[
                 "file.new-project",
                 "file.open-folder",
+                "file.recent",
                 "file.clone",
                 "file.close-folder",
                 "file.detect-project",

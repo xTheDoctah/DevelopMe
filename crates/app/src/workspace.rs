@@ -90,6 +90,8 @@ pub struct Workspace {
     /// Il lato di cui si sta trascinando il bordo.
     pub resizing: Option<DockSide>,
     pub open_menu: Option<usize>,
+    /// I progetti recenti, se il loro sottomenu è aperto.
+    pub submenu: Option<Vec<PathBuf>>,
     pub context_menu: Option<ContextMenu>,
     pub palette: Option<(Entity<Palette>, Subscription)>,
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
@@ -270,6 +272,7 @@ impl Workspace {
             layout: session.layout,
             resizing: None,
             open_menu: None,
+            submenu: None,
             context_menu: None,
             palette: None,
             settings: None,
@@ -1293,6 +1296,7 @@ impl Workspace {
         if let Err(error) = cx.global::<Settings>().remember_project(&path) {
             self.show(format!("Progetti recenti non salvati: {error}"), true, cx);
         }
+        commands::set_system_menus(cx);
         self.reload_configurations(cx);
         self.reconcile_languages(window, cx);
         self.emit(Event::ProjectChanged, &self.editor().clone(), window, cx);
@@ -1949,6 +1953,7 @@ impl Workspace {
         self.run_settings = None;
         self.compare = None;
         self.open_menu = None;
+        self.submenu = None;
         self.context_menu = None;
         // Un comando dato da tastiera non deve fermare uno scaricamento o una creazione.
         self.clone = (self.clone.take()).filter(|(view, _)| view.read(cx).is_cloning());
@@ -2457,6 +2462,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_project))
             .on_action(cx.listener(Self::clone_project))
             .on_action(cx.listener(Self::forget_recent))
+            .on_action(cx.listener(Self::choose_recent))
             .on_action(cx.listener(|this, action: &OpenRecent, window, cx| {
                 this.open_project(&action.path, window, cx)
             }))
@@ -2600,7 +2606,7 @@ impl Render for Workspace {
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
             .children(self.downloading.as_ref().map(|open| open.view.clone()))
             .children(self.resize_overlay(cx))
-            .children(self.context_menu(cx))
+            .children(self.context_menu(window, cx))
             .when(framed, |root| root.children(frame::resize_handles(window)))
     }
 }

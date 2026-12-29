@@ -12,6 +12,7 @@ mod clone_project;
 mod commands;
 mod compare;
 mod completion;
+mod confirm;
 mod console;
 mod context_menu;
 mod creation;
@@ -141,6 +142,7 @@ fn main() {
         return;
     }
     gpui_platform::application().run(move |cx: &mut App| {
+        confirm::init(cx);
         let font = include_bytes!("../assets/JetBrainsMono-Regular.otf");
         if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(font)]) {
             eprintln!("Font incluso non caricato: {error:#}");

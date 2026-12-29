@@ -37,7 +37,8 @@ esegui una volta `gh auth login` o `glab auth login`. Fucina non conserva passwo
 configurazione del progetto scaricato che per quel sito git li chieda a `gh` o `glab`.
 
 File, Nuovo progetto crea un progetto partendo da un generatore o da un modello, e lo apre; File, Apri
-progetto apre una cartella esistente. Le due voci sono anche nel menu del nome del progetto, in alto.
+progetto apre una cartella esistente. Le due voci sono anche nel menu del nome del progetto, in alto,
+come Progetti recenti, che apre di lato quelli già usati.
 
 ### Nuovo progetto
 
@@ -663,7 +664,8 @@ Le icone incluse sono `folder`, `plus`, `terminal`, `play`, `stop`, `debug`, `re
 `step_over`, `step_into`, `step_out`, `rerun`, `edit`, `more`, `branch`, `github`, `gitlab`,
 `plugin`, `chevron_right`, `chevron_down`, `close`, `minimize`, `maximize`, `check`, `accept_right`,
 `accept_left`, `copy`, `up`, `down`, `search`, `settings`, `text`, `code`, `braces`, `class`,
-`markdown`, `image`, `ignored`.
+`markdown`, `image`, `ignored`, `warning`, `info` e, per Nuovo progetto, `java`, `python`,
+`javascript`, `typescript`, `rust`, `spring`, `angular`, `react`, `vue`, `svelte`, `fastapi`.
 
 I due temi inclusi riprendono i colori di IntelliJ IDEA. Il codice usa JetBrains Mono, incluso
 nell'app con licenza [OFL](crates/app/assets/JetBrainsMono-OFL.txt); si cambia da Impostazioni, Editor.

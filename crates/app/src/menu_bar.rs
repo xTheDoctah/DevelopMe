@@ -113,6 +113,7 @@ impl Workspace {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_menu = (!open).then_some(index);
+                            this.submenu = None;
                             cx.notify();
                         }),
                     )
@@ -120,6 +121,7 @@ impl Workspace {
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered && this.open_menu.is_some_and(|current| current != index) {
                             this.open_menu = Some(index);
+                            this.submenu = None;
                             cx.notify();
                         }
                     }))
@@ -141,7 +143,7 @@ impl Workspace {
             .take(index)
             .fold(LEFT, |left, (title, _)| left + title_width(title));
         let (_, items) = (index < menus.len()).then(|| menus.swap_remove(index))?;
-        let rows = Self::menu_rows(items, cx);
+        let rows = self.menu_rows(items, window, cx);
         let viewport = window.viewport_size();
         Some(
             div()
@@ -155,6 +157,7 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.open_menu = None;
+                        this.submenu = None;
                         cx.notify();
                     }),
                 )

@@ -6,8 +6,8 @@ use std::{
 };
 
 use gpui::{
-    Action, App, ClipboardItem, Context, Entity, MouseButton, Pixels, Point, PromptButton,
-    PromptLevel, SharedString, Window, anchored, div, prelude::*, px,
+    Action, App, ClipboardItem, Context, ElementId, Entity, MouseButton, NoAction, Pixels, Point,
+    PromptButton, PromptLevel, SharedString, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::{
@@ -17,10 +17,15 @@ use crate::{
     },
     detect,
     editor::Editor,
+    icons::{self, icon},
+    project_actions::recent_item,
     theme,
     widgets::popup,
     workspace::{Workspace, same_file},
 };
+
+/// Il comando che nei menu apre di lato i progetti recenti.
+const RECENT: &str = "file.recent";
 
 pub struct MenuItem {
     id: SharedString,
@@ -39,6 +44,14 @@ impl MenuItem {
             enabled: true,
             action: Box::new(action),
         })
+    }
+
+    /// Un testo a destra, dove gli altri hanno la scorciatoia.
+    pub fn detail(self, detail: String) -> Self {
+        Self {
+            keys: Some(detail),
+            ..self
+        }
     }
 
     pub fn enabled(self, enabled: bool) -> Self {
@@ -122,11 +135,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_menu = None;
+        self.submenu = None;
         self.context_menu = Some(ContextMenu { position, items });
         cx.notify();
     }
 
     pub fn close_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        self.submenu = None;
         let context = self.context_menu.take().is_some();
         let closed = self.open_menu.take().is_some() || context;
         if closed {
@@ -137,51 +152,154 @@ impl Workspace {
 
     /// Le righe di un menu, a tendina o contestuale.
     pub fn menu_rows(
+        &self,
         items: Vec<Option<MenuItem>>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        let colors = theme::colors(cx);
-        let row = |item: Option<MenuItem>| {
-            let Some(item) = item else {
-                return div()
-                    .my_1()
-                    .h(px(1.))
-                    .bg(colors.outline())
-                    .into_any_element();
-            };
-            let selector = format!("item-{}", item.id);
-            let action = item.action;
-            div()
-                .id(item.id)
-                .debug_selector(|| selector)
-                .flex()
-                .justify_between()
-                .gap_8()
-                .px_3()
-                .py_1()
-                .rounded(px(4.))
-                .map(|row| match item.enabled {
-                    false => row.text_color(colors.muted).opacity(0.6),
-                    true => row
-                        .cursor_pointer()
-                        .hover(move |row| row.bg(colors.selection))
-                        .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
-                            this.close_menus(cx);
-                            window.dispatch_action(action.boxed_clone(), cx);
-                        })),
-                })
-                .child(item.title)
-                .child(
-                    div()
-                        .text_color(colors.muted)
-                        .child(item.keys.unwrap_or_default()),
-                )
-                .into_any_element()
-        };
-        items.into_iter().map(row).collect()
+        let rows = items.into_iter().enumerate();
+        rows.map(|(index, item)| match item {
+            Some(item) if item.id == RECENT => self.recent_row(item, window, cx),
+            item => Self::menu_row(index, item, false, cx),
+        })
+        .collect()
     }
 
-    pub fn context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// `nested` se la riga sta in un sottomenu, che passandoci sopra deve restare aperto.
+    fn menu_row(
+        index: usize,
+        item: Option<MenuItem>,
+        nested: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let colors = theme::colors(cx);
+        let Some(item) = item else {
+            return div()
+                .my_1()
+                .h(px(1.))
+                .bg(colors.outline())
+                .into_any_element();
+        };
+        let selector = format!("item-{}", item.id);
+        let action = item.action;
+        div()
+            // Due progetti possono avere lo stesso nome.
+            .id(ElementId::NamedInteger(item.id, index as u64))
+            .debug_selector(|| selector)
+            .flex()
+            .justify_between()
+            .gap_8()
+            .px_3()
+            .py_1()
+            .rounded(px(4.))
+            .when(!nested, |row| {
+                row.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered && this.submenu.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+            })
+            .map(|row| match item.enabled {
+                false => row.text_color(colors.muted).opacity(0.6),
+                true => row
+                    .cursor_pointer()
+                    .hover(move |row| row.bg(colors.selection))
+                    .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
+                        this.close_menus(cx);
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    })),
+            })
+            .child(div().flex_none().child(item.title))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors.muted)
+                    .child(item.keys.unwrap_or_default()),
+            )
+            .into_any_element()
+    }
+
+    /// La voce che apre di lato i progetti recenti.
+    fn recent_row(
+        &self,
+        item: MenuItem,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let colors = theme::colors(cx);
+        let viewport = window.viewport_size();
+        let submenu = self.submenu.as_ref().map(|projects| {
+            let items = match projects.is_empty() {
+                true => {
+                    let nothing =
+                        MenuItem::new("recent-none", "Nessun altro progetto", NoAction {});
+                    vec![nothing.map(|item| item.enabled(false))]
+                }
+                false => projects.iter().map(|path| recent_item(path)).collect(),
+            };
+            let rows = items.into_iter().enumerate();
+            let rows: Vec<_> = rows
+                .map(|(index, item)| Self::menu_row(index, item, true, cx))
+                .collect();
+            // Fuori dal menu, che scorre e lo taglierebbe.
+            div().absolute().top(px(-7.)).left_full().child(deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(
+                    popup(colors)
+                        .id("submenu")
+                        .debug_selector(|| "submenu".into())
+                        .occlude()
+                        .min_w(px(220.))
+                        .max_w((viewport.width - px(16.)).min(px(560.)))
+                        .max_h(viewport.height - px(16.))
+                        .overflow_y_scroll()
+                        .p(px(6.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .children(rows),
+                ),
+            ))
+        });
+        let is_open = submenu.is_some();
+        div()
+            .id(item.id)
+            .debug_selector(|| format!("item-{RECENT}"))
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_8()
+            .px_3()
+            .py_1()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(is_open, |row| row.bg(colors.selection))
+            .hover(move |row| row.bg(colors.selection))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.open_recent_submenu(cx);
+                }
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.open_recent_submenu(cx)))
+            .child(item.title)
+            .child(icon(icons::CHEVRON_RIGHT, 12., colors.muted))
+            .children(submenu)
+            .into_any_element()
+    }
+
+    /// Legge i progetti una volta sola, non a ogni disegno.
+    fn open_recent_submenu(&mut self, cx: &mut Context<Self>) {
+        if self.submenu.is_none() {
+            self.submenu = Some(self.other_projects(cx));
+            cx.notify();
+        }
+    }
+
+    pub fn context_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let menu = self.context_menu.as_ref()?;
         let colors = theme::colors(cx);
         let items = menu.items.iter().map(|item| {
@@ -193,7 +311,7 @@ impl Workspace {
                 action: item.action.boxed_clone(),
             })
         });
-        let rows = Self::menu_rows(items.collect(), cx);
+        let rows = self.menu_rows(items.collect(), window, cx);
         let close =
             |this: &mut Self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.close_menus(cx);
@@ -212,6 +330,9 @@ impl Workspace {
                         .snap_to_window_with_margin(px(8.))
                         .child(
                             popup(colors)
+                                .id("context-menu")
+                                .max_h(window.viewport_size().height - px(16.))
+                                .overflow_y_scroll()
                                 .min_w(px(220.))
                                 .p(px(6.))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
