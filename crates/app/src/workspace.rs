@@ -1982,7 +1982,7 @@ impl Workspace {
             let document = &tab.editor.read(cx).document;
             let marker = if document.is_modified() { "• " } else { "" };
             let name = name_of(document);
-            let (source, tint) = icons::file_icon(Path::new(&name), colors);
+            let (source, tint) = icons::file_icon(Path::new(&name), cx);
             let editor = tab.editor.clone();
             let menu_editor = editor.clone();
             let active = index == self.active;
@@ -2009,7 +2009,7 @@ impl Workspace {
                         this.tab_menu(&menu_editor, event.position, cx)
                     }),
                 )
-                .child(icon(source, 16., tint))
+                .child(icon(&source, 16., tint))
                 .child(format!("{marker}{name}"))
                 .child(
                     // Sulle altre schede compare passandoci sopra.

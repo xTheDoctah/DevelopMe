@@ -392,9 +392,9 @@ impl SearchPanel {
                     }));
                 let content = match &self.rows[index] {
                     Row::File(path, count) => {
-                        let (source, tint) = icons::file_icon(path, colors);
+                        let (source, tint) = icons::file_icon(path, cx);
                         row.pl_3()
-                            .child(icon(source, 16., tint))
+                            .child(icon(&source, 16., tint))
                             .child(div().min_w_0().truncate().child(self.relative(path)))
                             .child(
                                 div()
@@ -551,7 +551,7 @@ impl SearchPanel {
     fn preview(&self, cx: &App) -> impl IntoElement + use<> {
         let colors = theme::colors(cx);
         let path = self.preview.read(cx).document.path().unwrap_or(&self.root);
-        let (source, tint) = icons::file_icon(path, colors);
+        let (source, tint) = icons::file_icon(path, cx);
         div()
             .debug_selector(|| "search-preview".into())
             .flex()
@@ -568,7 +568,7 @@ impl SearchPanel {
                     .gap_2()
                     .h(ROW)
                     .px_3()
-                    .child(icon(source, 16., tint))
+                    .child(icon(&source, 16., tint))
                     .child(div().min_w_0().truncate().child(self.relative(path))),
             )
             .child(

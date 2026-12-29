@@ -12,5 +12,12 @@
     "selection": "#4fd1c540",
     "current_line": "#152840",
     "hover": "#1f3a58"
+  },
+  "icons": {
+    "folder": ["M1.8 4.6c0-.9.6-1.5 1.5-1.5h2.8l1.7 2h4.9c.9 0 1.5.6 1.5 1.5v4.8c0 .9-.6 1.5-1.5 1.5H3.3c-.9 0-1.5-.6-1.5-1.5z"]
+  },
+  "files": {
+    "rs": { "color": "#ffb86b" },
+    "test.ts": { "icon": "check", "color": "#4fd1c5" }
   }
 }

@@ -392,7 +392,31 @@ plugin esterni.
 
 File → Impostazioni → Temi → Carica tema da file. Un tema è un file JSON come
 [`examples/themes/oceano.json`](examples/themes/oceano.json). I colori che non elenchi
-vengono dal tema scuro, o da quello chiaro con `"appearance": "light"`.
+vengono dal tema scuro, o da quello chiaro con `"appearance": "light"`. Nella stessa cartella ci sono
+anche [`darcula.json`](examples/themes/darcula.json) e [`cyberpunk.json`](examples/themes/cyberpunk.json).
+
+Un tema può cambiare anche le icone:
+
+    "icons": {
+      "folder": ["M1.8 12.7V3.3h4.4l1.5 1.9h6.5v7.5z"],
+      "play": "<svg …>…</svg>"
+    },
+    "files": {
+      "rs": { "color": "#ffb86b" },
+      "test.ts": { "icon": "check", "color": "#4fd1c5" },
+      "Dockerfile": { "icon": "terminal" }
+    }
+
+`icons` sostituisce un'icona ovunque compare. `files` decide icona e colore dei file dal nome intero o
+da ciò che segue uno dei suoi punti; vince la voce più lunga. Un'icona è il nome di una inclusa, un
+elenco di tracciati SVG in un riquadro 16×16 o un documento SVG intero. Conta solo la forma: il colore
+è quello dell'interfaccia, o `color` per i file. Un'icona che non si vedrebbe fa rifiutare il tema.
+
+Le icone incluse sono `folder`, `plus`, `terminal`, `play`, `stop`, `debug`, `resume`, `pause`,
+`step_over`, `step_into`, `step_out`, `rerun`, `edit`, `more`, `branch`, `github`, `gitlab`,
+`plugin`, `chevron_right`, `chevron_down`, `close`, `minimize`, `maximize`, `check`, `accept_right`,
+`accept_left`, `copy`, `up`, `down`, `search`, `settings`, `text`, `code`, `braces`, `class`,
+`markdown`, `image`, `ignored`.
 
 I due temi inclusi riprendono i colori di IntelliJ IDEA. Il codice usa JetBrains Mono, incluso
 nell'app con licenza [OFL](crates/app/assets/JetBrainsMono-OFL.txt); si cambia da Impostazioni, Editor.

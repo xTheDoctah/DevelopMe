@@ -139,7 +139,7 @@ impl Render for Palette {
             .map(|(position, &index)| {
                 let item = &self.items[index];
                 let file = item.action.as_any().downcast_ref::<OpenFile>();
-                let file = file.map(|file| icons::file_icon(&file.path, colors));
+                let file = file.map(|file| icons::file_icon(&file.path, cx));
                 div()
                     .id(position)
                     .flex()
@@ -152,7 +152,7 @@ impl Render for Palette {
                     .hover(|row| row.bg(colors.hover))
                     .when(position == self.selected, |row| row.bg(colors.selection))
                     .on_click(cx.listener(move |this, _, _, cx| this.confirm(position, cx)))
-                    .children(file.map(|(source, tint)| icon(source, 16., tint)))
+                    .children(file.map(|(source, tint)| icon(&source, 16., tint)))
                     .child(div().flex_none().child(item.title.clone()))
                     .child(
                         div()

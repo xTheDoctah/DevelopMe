@@ -1,18 +1,21 @@
-//! Icone SVG incluse. Prendono il colore del testo.
+//! Icone SVG incluse, che un tema può sostituire. Prendono il colore del testo.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use gpui::{Hsla, IntoElement, Rgba, Styled, px, rgba, svg};
+use gpui::{
+    App, DevicePixels, Hsla, IntoElement, RenderOnce, Rgba, Styled, SvgRenderer, SvgSize, Window,
+    px, rgba, size, svg,
+};
 
-use crate::theme::Colors;
+use crate::{settings::Settings, theme::Colors};
 
 macro_rules! icon {
-    ($($path:literal),+) => {
+    ($($path:literal),*) => {
         concat!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" "#,
             r#"fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" "#,
             r#"stroke-linejoin="round">"#,
-            $(r#"<path d=""#, $path, r#""/>"#,)+
+            $(r#"<path d=""#, $path, r#""/>"#,)*
             "</svg>"
         )
     };
@@ -27,6 +30,25 @@ pub const TERMINAL: &str = icon!(
 );
 pub const PLAY: &str = icon!("M4.5 2.8v10.4L13 8z");
 pub const STOP: &str = icon!("M3.8 3.8h8.4v8.4H3.8z");
+pub const DEBUG: &str = icon!(
+    "M11.2 9a3.2 3.8 0 1 1-6.4 0a3.2 3.8 0 0 1 6.4 0z",
+    "M6 5.4a2 2 0 0 1 4 0",
+    "M1.8 9h3",
+    "M11.2 9h3",
+    "M2.6 4.6l2.7 2",
+    "M13.4 4.6l-2.7 2",
+    "M2.6 13.6l2.7-2",
+    "M13.4 13.6l-2.7-2"
+);
+pub const RESUME: &str = icon!("M3.2 3v10", "M6.2 3v10l7-5z");
+pub const PAUSE: &str = icon!("M5.5 3v10", "M10.5 3v10");
+pub const STEP_OVER: &str = icon!(
+    "M2.5 8.5a5.5 5.5 0 0 1 10.6-1.6",
+    "M13.4 3.4v3.7H9.7",
+    "M8 12.6v.01"
+);
+pub const STEP_INTO: &str = icon!("M8 2v7", "M4.8 6L8 9.2 11.2 6", "M8 13v.01");
+pub const STEP_OUT: &str = icon!("M8 9.4v-7", "M4.8 5.4L8 2.2l3.2 3.2", "M8 13v.01");
 pub const RERUN: &str = icon!("M13 8a5 5 0 1 1-1.6-3.7", "M13.2 1.8v3h-3");
 pub const EDIT: &str = icon!("M2.6 13.4l.7-3L10.9 2.8l2.3 2.3-7.6 7.6z");
 pub const MORE: &str = icon!("M8 3.5v.01", "M8 8v.01", "M8 12.5v.01");
@@ -56,7 +78,8 @@ pub const CHEVRON_RIGHT: &str = icon!("M6 3.8L10.2 8 6 12.2");
 pub const CHEVRON_DOWN: &str = icon!("M3.8 6L8 10.2 12.2 6");
 pub const CLOSE: &str = icon!("M4 4l8 8", "M12 4l-8 8");
 pub const MINIMIZE: &str = icon!("M3.5 8h9");
-pub const MAXIMIZE: &str = icon!("M3.8 3.8h8.4v8.4H3.8z");
+/// Il disegno è quello di [`STOP`], ma scritto diversamente: un tema li distingue così.
+pub const MAXIMIZE: &str = icon!("M3.8 12.2V3.8h8.4v8.4z");
 pub const CHECK: &str = icon!("M3.5 8.3l3 3 6-6.4");
 pub const ACCEPT_RIGHT: &str = icon!("M3.5 3.8L7.7 8l-4.2 4.2", "M8.3 3.8L12.5 8l-4.2 4.2");
 pub const ACCEPT_LEFT: &str = icon!("M12.5 3.8L8.3 8l4.2 4.2", "M7.7 3.8L3.5 8l4.2 4.2");
@@ -101,8 +124,112 @@ const IGNORED: &str = icon!(
     "M4.2 4.2l7.6 7.6"
 );
 
-/// Icona e colore di un file, secondo il nome.
-pub fn file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {
+/// I nomi con cui un tema indica le icone: non vanno cambiati.
+const NAMES: [(&str, &str); 38] = [
+    ("folder", PROJECT),
+    ("plus", PLUS),
+    ("terminal", TERMINAL),
+    ("play", PLAY),
+    ("stop", STOP),
+    ("debug", DEBUG),
+    ("resume", RESUME),
+    ("pause", PAUSE),
+    ("step_over", STEP_OVER),
+    ("step_into", STEP_INTO),
+    ("step_out", STEP_OUT),
+    ("rerun", RERUN),
+    ("edit", EDIT),
+    ("more", MORE),
+    ("branch", BRANCH),
+    ("github", GITHUB),
+    ("gitlab", GITLAB),
+    ("plugin", PLUGIN),
+    ("chevron_right", CHEVRON_RIGHT),
+    ("chevron_down", CHEVRON_DOWN),
+    ("close", CLOSE),
+    ("minimize", MINIMIZE),
+    ("maximize", MAXIMIZE),
+    ("check", CHECK),
+    ("accept_right", ACCEPT_RIGHT),
+    ("accept_left", ACCEPT_LEFT),
+    ("copy", COPY),
+    ("up", UP),
+    ("down", DOWN),
+    ("search", SEARCH),
+    ("settings", SETTINGS),
+    ("text", TEXT),
+    ("code", CODE),
+    ("braces", BRACES),
+    ("class", CLASS),
+    ("markdown", MARKDOWN),
+    ("image", IMAGE),
+    ("ignored", IGNORED),
+];
+
+/// L'icona inclusa con questo nome.
+pub fn by_name(name: &str) -> Option<&'static str> {
+    let found = NAMES.iter().find(|(known, _)| *known == name);
+    found.map(|(_, source)| *source)
+}
+
+/// L'icona scritta in un tema: il nome di una inclusa, un documento SVG o dei tracciati, uno
+/// per elemento, nel riquadro 16×16 e con il tratto di quelle incluse.
+pub fn parse(parts: &[String]) -> Result<String, String> {
+    if let [one] = parts {
+        if let Some(source) = by_name(one) {
+            return Ok(source.to_owned());
+        }
+        if one.trim_start().starts_with('<') {
+            return visible(one.trim().to_owned());
+        }
+    }
+    let mut source = icon!().trim_end_matches("</svg>").to_owned();
+    for path in parts {
+        // Così un nome sbagliato si riconosce, e nulla esce dall'attributo.
+        let known = |letter: char| "MLHVCSQTAZE".contains(letter.to_ascii_uppercase());
+        let allowed = |letter: char| {
+            letter.is_ascii_digit() || letter.is_ascii_whitespace() || ".,+-".contains(letter)
+        };
+        let starts = path.trim_start().starts_with(['M', 'm']);
+        if !starts || !path.chars().all(|letter| known(letter) || allowed(letter)) {
+            return Err(format!(
+                "«{path}» non è il nome di un'icona, un tracciato o un documento SVG"
+            ));
+        }
+        source += &format!(r#"<path d="{path}"/>"#);
+    }
+    visible(source + "</svg>")
+}
+
+/// Rifiuta le icone che non si vedrebbero.
+fn visible(source: String) -> Result<String, String> {
+    let renderer = SvgRenderer::new(Arc::new(()));
+    let side = DevicePixels(16);
+    let image = renderer
+        .parse_svg(source.as_bytes())
+        .and_then(|svg| renderer.render_parsed(&svg, SvgSize::ExactSize(size(side, side))))
+        .map_err(|error| format!("SVG non valido: {error}"))?;
+    let pixels = image.as_bytes(0).unwrap_or_default();
+    match pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0) {
+        true => Ok(source),
+        false => Err("il disegno è vuoto".into()),
+    }
+}
+
+/// Icona e colore di un file, secondo il nome e il tema.
+pub fn file_icon(path: &Path, cx: &App) -> (String, Rgba) {
+    let theme = cx.global::<Settings>().theme();
+    let (source, color) = included_file_icon(path, theme.colors);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let chosen = theme.file(&name);
+    let chosen_source = chosen.and_then(|file| file.icon.clone());
+    (
+        chosen_source.unwrap_or_else(|| source.to_owned()),
+        chosen.and_then(|file| file.color).unwrap_or(color),
+    )
+}
+
+fn included_file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {
     let pick = |dark, light| rgba(if colors.is_dark() { dark } else { light });
     let blue = pick(0x548af7ff, 0x3574f0ff);
     let green = pick(0x5fad65ff, 0x208a3cff);
@@ -139,10 +266,69 @@ pub fn file_icon(path: &Path, colors: Colors) -> (&'static str, Rgba) {
     }
 }
 
-pub fn icon(source: &str, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
-    svg()
-        .data(source.as_bytes())
-        .flex_none()
-        .size(px(size))
-        .text_color(color.into())
+/// Un'icona inclusa si può passare così com'è: se il tema la sostituisce, si vede l'altra.
+pub fn icon(source: &str, size: f32, color: impl Into<Hsla>) -> Icon {
+    Icon {
+        source: source.to_owned(),
+        size,
+        color: color.into(),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Icon {
+    source: String,
+    size: f32,
+    color: Hsla,
+}
+
+impl RenderOnce for Icon {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Settings>().theme();
+        svg()
+            .data(theme.icon(&self.source).as_bytes())
+            .flex_none()
+            .size(px(self.size))
+            .text_color(self.color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn included_icons_can_be_told_apart() {
+        for (index, (name, source)) in NAMES.iter().enumerate() {
+            assert!(visible((*source).to_owned()).is_ok(), "{name}");
+            for (other, same) in &NAMES[..index] {
+                assert!(name != other && source != same, "{name} e {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_that_would_not_show_are_refused() {
+        let parse = |parts: &[&str]| {
+            let parts: Vec<_> = parts.iter().map(|&part| part.to_owned()).collect();
+            super::parse(&parts)
+        };
+        assert_eq!(parse(&["play"]).unwrap(), PLAY);
+        assert_eq!(parse(&["M8 3.2v9.6", "M3.2 8h9.6"]).unwrap(), PLUS);
+        let circle = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>"#;
+        assert_eq!(parse(&[circle]).unwrap(), circle);
+        for wrong in [
+            &["plai"][..],
+            &[],
+            &[""],
+            &["M"],
+            &["M99 99h1"],
+            &["M1 1\"/><image href=\"x"],
+            &["<svg"],
+            &["<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"],
+            &["play", "stop"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
 }

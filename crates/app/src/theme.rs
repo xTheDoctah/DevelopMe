@@ -1,4 +1,4 @@
-//! Colori dell'interfaccia e formato dei file dei temi.
+//! Colori e icone dell'interfaccia, e formato dei file dei temi.
 
 use std::collections::BTreeMap;
 
@@ -7,7 +7,7 @@ use developme_plugin_api::MarkKind;
 use gpui::{App, Rgba, rgba};
 use serde::Deserialize;
 
-use crate::settings::Settings;
+use crate::{icons, settings::Settings};
 
 macro_rules! colors {
     ($($name:ident: $dark:literal, $light:literal;)*) => {
@@ -50,6 +50,7 @@ colors! {
     search_match: 0x2d543fff, 0xfcd47eff;
     search_current: 0x7a5420ff, 0xffab4dff;
     current_line: 0x26282eff, 0xf5f8feff;
+    execution_line: 0x4a4522ff, 0xfff2b3ff;
     hover: 0x393b40ff, 0xebecf0ff;
     added: 0x73bd79ff, 0x208a3cff;
     modified: 0x70aeffff, 0x2e55a3ff;
@@ -128,6 +129,17 @@ impl Colors {
 pub struct Theme {
     pub name: String,
     pub colors: Colors,
+    /// Al posto di quelle incluse, che fanno da chiave.
+    icons: BTreeMap<&'static str, String>,
+    /// Per nome del file o estensione, in minuscolo.
+    files: BTreeMap<String, FileIcon>,
+}
+
+/// Ciò che manca resta com'è senza il tema.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileIcon {
+    pub icon: Option<String>,
+    pub color: Option<Rgba>,
 }
 
 #[derive(Default, Deserialize)]
@@ -147,6 +159,36 @@ struct ThemeFile {
     appearance: Appearance,
     #[serde(default)]
     colors: BTreeMap<String, Rgba>,
+    #[serde(default)]
+    icons: BTreeMap<String, IconSource>,
+    #[serde(default)]
+    files: BTreeMap<String, FileEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "un'icona è un testo o un elenco di tracciati SVG"
+)]
+enum IconSource {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl IconSource {
+    fn parse(self) -> Result<String, String> {
+        match self {
+            Self::One(one) => icons::parse(&[one]),
+            Self::Many(many) => icons::parse(&many),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileEntry {
+    icon: Option<IconSource>,
+    color: Option<Rgba>,
 }
 
 impl Theme {
@@ -155,10 +197,14 @@ impl Theme {
             Self {
                 name: "Fucina scuro".into(),
                 colors: Colors::dark(),
+                icons: BTreeMap::new(),
+                files: BTreeMap::new(),
             },
             Self {
                 name: "Fucina chiaro".into(),
                 colors: Colors::light(),
+                icons: BTreeMap::new(),
+                files: BTreeMap::new(),
             },
         ]
     }
@@ -177,10 +223,43 @@ impl Theme {
                 return Err(format!("colore sconosciuto: {name}"));
             }
         }
+        let mut icons = BTreeMap::new();
+        for (name, source) in file.icons {
+            let included =
+                icons::by_name(&name).ok_or_else(|| format!("icona sconosciuta: {name}"))?;
+            let source = (source.parse()).map_err(|error| format!("icona {name}: {error}"))?;
+            icons.insert(included, source);
+        }
+        let mut files = BTreeMap::new();
+        for (name, entry) in file.files {
+            let icon = entry.icon.map(IconSource::parse).transpose();
+            let icon = icon.map_err(|error| format!("icona dei file {name}: {error}"))?;
+            let color = entry.color;
+            files.insert(name.to_lowercase(), FileIcon { icon, color });
+        }
         Ok(Self {
             name: file.name,
             colors,
+            icons,
+            files,
         })
+    }
+
+    /// L'icona da mostrare al posto di `source`, o `source` stessa.
+    pub fn icon<'a>(&'a self, source: &'a str) -> &'a str {
+        self.icons.get(source).map_or(source, String::as_str)
+    }
+
+    /// Vince la corrispondenza più lunga: `app.test.ts`, poi `test.ts`, poi `ts`.
+    pub fn file(&self, name: &str) -> Option<&FileIcon> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let name = name.to_lowercase();
+        let endings = name.match_indices('.').map(|(dot, _)| &name[dot + 1..]);
+        std::iter::once(name.as_str())
+            .chain(endings)
+            .find_map(|ending| self.files.get(ending))
     }
 }
 

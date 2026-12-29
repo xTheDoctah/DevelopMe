@@ -278,8 +278,8 @@ impl Render for FileTree {
                                     icon(source, 12., colors.muted)
                                 });
                                 let (source, tint) = match entry.is_directory {
-                                    true => (icons::PROJECT, colors.muted),
-                                    false => icons::file_icon(&entry.path, colors),
+                                    true => (icons::PROJECT.to_owned(), colors.muted),
+                                    false => icons::file_icon(&entry.path, cx),
                                 };
                                 let color = colors.mark(this.marks.get(&entry.path).copied());
                                 let selector = format!("tree-{}", entry.name);
@@ -319,7 +319,7 @@ impl Render for FileTree {
                                             .hover(move |row| row.bg(colors.hover))
                                             .when(active, |row| row.bg(colors.selection))
                                             .child(div().flex_none().w(px(12.)).children(chevron))
-                                            .child(icon(source, 16., tint))
+                                            .child(icon(&source, 16., tint))
                                             .child(
                                                 div()
                                                     .flex_1()

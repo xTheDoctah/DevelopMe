@@ -911,6 +911,20 @@ fn themes_load_from_file_and_persist(cx: &mut TestAppContext) {
     });
     assert_eq!(active(cx).name, "Oceano");
 
+    // Le icone del tema, e quelle incluse dove non dice nulla.
+    cx.update(|_, cx| {
+        let theme = cx.global::<Settings>().theme();
+        assert_ne!(theme.icon(icons::PROJECT), icons::PROJECT);
+        assert_eq!(theme.icon(icons::STOP), icons::STOP);
+        let (source, color) = icons::file_icon(Path::new("/x/Main.RS"), cx);
+        assert_eq!(color, rgb(0xffb86b));
+        assert_eq!(Some(source.as_str()), icons::by_name("code"));
+        let (source, _) = icons::file_icon(Path::new("app.test.ts"), cx);
+        assert_eq!(Some(source.as_str()), icons::by_name("check"));
+        let (source, _) = icons::file_icon(Path::new("app.ts"), cx);
+        assert_eq!(Some(source.as_str()), icons::by_name("code"));
+    });
+
     // Lo stesso nome chiede conferma prima di sostituire.
     view.update_in(cx, |view, window, cx| view.load_theme(window, cx));
     cx.simulate_path_prompt_response(|_| Some(vec![example.clone()]));
@@ -925,12 +939,32 @@ fn themes_load_from_file_and_persist(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn example_themes_are_valid() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/themes");
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        let theme = Theme::parse(&fs::read_to_string(&path).unwrap());
+        assert!(theme.is_ok(), "{}: {theme:?}", path.display());
+    }
+}
+
+#[test]
 fn invalid_themes_are_explained() {
     let light = Theme::parse(r#"{"name": "A", "appearance": "light"}"#).unwrap();
     assert_eq!(light.colors, Theme::builtin()[1].colors);
     let error = Theme::parse(r##"{"name": "A", "colors": {"backgruond": "#fff"}}"##).unwrap_err();
     assert!(error.contains("backgruond"));
     assert!(Theme::parse(r#"{"name": "A", "colors": {"text": "blu"}}"#).is_err());
+    for (part, expected) in [
+        (r#""icons": {"plai": "stop"}"#, "plai"),
+        (r#""icons": {"play": "stpo"}"#, "stpo"),
+        (r#""icons": {"play": 3}"#, "tracciati"),
+        (r#""files": {"rs": {"icon": "<svg"}}"#, "rs"),
+        (r##""files": {"rs": {"colour": "#fff"}}"##, "colour"),
+    ] {
+        let error = Theme::parse(&format!(r#"{{"name": "A", {part}}}"#)).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
     assert!(Theme::parse("{").is_err());
 }
 
