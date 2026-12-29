@@ -512,7 +512,9 @@ pub fn wait_until(
     cx: &mut VisualTestContext,
     mut done: impl FnMut(&mut VisualTestContext) -> bool,
 ) {
-    for _ in 0..500 {
+    // Largo: su un computer occupato, solo avviare Node può richiedere diversi secondi.
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
         cx.run_until_parked();
         if done(cx) {
             return;
