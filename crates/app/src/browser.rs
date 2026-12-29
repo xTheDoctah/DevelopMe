@@ -165,6 +165,7 @@ impl Profile {
         let now = now.unwrap_or_default().as_nanos();
         let name = format!("fucina-browser-{}-{now}", std::process::id());
         let folder = env::temp_dir().join(name);
+        #[cfg_attr(not(unix), expect(unused_mut))]
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
