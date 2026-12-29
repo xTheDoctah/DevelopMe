@@ -17,6 +17,9 @@ use crate::{
 };
 
 const GUTTER_PADDING: Pixels = px(16.);
+/// La parte del margine che mette e toglie i breakpoint, a sinistra dei numeri.
+const BREAKPOINT_COLUMN: Pixels = px(20.);
+const BREAKPOINT_SIZE: Pixels = px(10.);
 /// Righe mostrate di un testo proposto. Accettandolo si inserisce tutto.
 const MAX_SUGGESTED: usize = 12;
 const CURSOR_WIDTH: Pixels = px(2.);
@@ -30,6 +33,7 @@ struct VisibleLine {
 pub struct EditorLayout {
     /// Area del testo, senza i numeri di riga.
     text_bounds: Bounds<Pixels>,
+    breakpoint_column: Option<Range<Pixels>>,
     pub line_height: Pixels,
     scroll_top: f64,
     scroll_left: Pixels,
@@ -86,6 +90,29 @@ impl EditorLayout {
         self.text_bounds.contains(&position) && line.is_some_and(|line| x <= line.shaped.width())
     }
 
+    /// La riga di cui questo punto mette o toglie il breakpoint.
+    pub fn breakpoint_line_at(
+        &self,
+        position: Point<Pixels>,
+        document: &Document,
+    ) -> Option<usize> {
+        let column = self.breakpoint_column.as_ref()?;
+        let rows = f64::from((position.y - self.text_bounds.top()) / self.line_height);
+        let row = (self.scroll_top + rows).max(0.) as usize;
+        (column.contains(&position.x) && row < document.line_count()).then_some(row)
+    }
+
+    /// Dove si disegna il breakpoint di una riga.
+    pub fn breakpoint_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {
+        let column = self.breakpoint_column.as_ref()?;
+        let center = point(
+            (column.start + column.end) / 2.,
+            self.row_top(row) + self.line_height / 2.,
+        );
+        let side = BREAKPOINT_SIZE.min(self.line_height);
+        Some(Bounds::centered_at(center, size(side, side)))
+    }
+
     fn row_top(&self, row: usize) -> Pixels {
         self.text_bounds.top() + self.line_height * ((row as f64 - self.scroll_top) as f32)
     }
@@ -114,6 +141,8 @@ pub struct Prepaint {
     layout: EditorLayout,
     numbers: Vec<ShapedLine>,
     current_line: Option<PaintQuad>,
+    execution_line: Option<PaintQuad>,
+    breakpoints: Vec<PaintQuad>,
     /// Occorrenze della ricerca e selezione, dal basso verso l'alto.
     selections: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
@@ -190,7 +219,11 @@ impl Element for EditorElement {
         let layout = &prepaint.layout;
         let line_height = layout.line_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if let Some(quad) = prepaint.current_line.take() {
+            let lines = [prepaint.current_line.take(), prepaint.execution_line.take()];
+            for quad in lines.into_iter().flatten() {
+                window.paint_quad(quad);
+            }
+            for quad in prepaint.breakpoints.drain(..) {
                 window.paint_quad(quad);
             }
             for (index, number) in prepaint.numbers.iter().enumerate() {
@@ -289,11 +322,18 @@ fn prepaint(
     let line_count = document.line_count();
     let digits = line_count.to_string().len().max(3);
     let numbered = editor.gutter && preferences.line_numbers;
-    let gutter = if numbered {
-        shape("0".repeat(digits), colors.muted).width() + GUTTER_PADDING * 2.
-    } else {
-        GUTTER_PADDING / 2.
+    let has_breakpoints = editor.has_breakpoint_column();
+    let left = match has_breakpoints {
+        true => BREAKPOINT_COLUMN,
+        false if numbered => GUTTER_PADDING,
+        false => px(0.),
     };
+    let gutter = left
+        + if numbered {
+            shape("0".repeat(digits), colors.muted).width() + GUTTER_PADDING
+        } else {
+            GUTTER_PADDING / 2.
+        };
     let text_bounds = Bounds::from_corners(
         point((bounds.left() + gutter).min(bounds.right()), bounds.top()),
         bounds.bottom_right(),
@@ -398,8 +438,11 @@ fn prepaint(
         .scroll_left
         .clamp(px(0.), (widest + margin - width).max(px(0.)));
 
+    let breakpoint_column =
+        has_breakpoints.then(|| bounds.left()..bounds.left() + BREAKPOINT_COLUMN);
     let layout = EditorLayout {
         text_bounds,
+        breakpoint_column,
         line_height,
         scroll_top: editor.scroll_top,
         scroll_left: editor.scroll_left,
@@ -466,16 +509,49 @@ fn prepaint(
             colors.text,
         )
     });
-    let highlighted = editor.gutter && preferences.highlight_current_line;
-    let current_line = (highlighted && range.is_empty() && cursor_x.is_some()).then(|| {
+    let whole_row = |row: usize, color: Rgba| {
+        let origin = point(bounds.left(), layout.row_top(row));
         fill(
-            Bounds::new(
-                point(bounds.left(), layout.row_top(cursor_row)),
-                size(bounds.size.width, line_height),
-            ),
-            colors.current_line,
+            Bounds::new(origin, size(bounds.size.width, line_height)),
+            color,
         )
-    });
+    };
+    let highlighted = editor.gutter && preferences.highlight_current_line;
+    let current_line = (highlighted && range.is_empty() && cursor_x.is_some())
+        .then(|| whole_row(cursor_row, colors.current_line));
+    let shown = first_line..last_line;
+    let execution_line = (editor.execution_line)
+        .filter(|row| shown.contains(row))
+        .map(|row| whole_row(row, colors.execution_line));
+    let breakpoints = (editor.breakpoints.iter())
+        .filter(|breakpoint| shown.contains(&breakpoint.line))
+        .filter_map(|breakpoint| {
+            let bounds = layout.breakpoint_bounds(breakpoint.line)?;
+            // Due lineette, come un uguale, per chi ha una condizione.
+            let mark = match breakpoint.enabled {
+                true => colors.background,
+                false => colors.error,
+            };
+            let lines = [-0.15, 0.15].map(|offset| {
+                let center = bounds.center() + point(px(0.), bounds.size.height * offset);
+                let area = size(bounds.size.width * 0.5, px(1.5));
+                fill(Bounds::centered_at(center, area), mark)
+            });
+            let lines = (breakpoint.condition.is_some()).then_some(lines);
+            // Disattivato resta solo il contorno.
+            let inside = match breakpoint.enabled {
+                true => colors.error,
+                false => Rgba {
+                    a: 0.,
+                    ..colors.error
+                },
+            };
+            let dot = fill(bounds, inside).corner_radii(bounds.size.width / 2.);
+            let dot = dot.border_widths(px(1.5)).border_color(colors.error);
+            Some(std::iter::once(dot).chain(lines.into_iter().flatten()))
+        })
+        .flatten()
+        .collect();
     let numbers = (first_line..last_line)
         .filter(|_| numbered)
         .map(|row| {
@@ -520,6 +596,7 @@ fn prepaint(
     // Serve sia al disegno sia, dopo, a mouse e IME.
     editor.layout = Some(EditorLayout {
         text_bounds: layout.text_bounds,
+        breakpoint_column: layout.breakpoint_column.clone(),
         line_height,
         scroll_top: layout.scroll_top,
         scroll_left: layout.scroll_left,
@@ -537,6 +614,8 @@ fn prepaint(
         layout,
         numbers,
         current_line,
+        execution_line,
+        breakpoints,
         selections,
         cursor,
         suggestion,

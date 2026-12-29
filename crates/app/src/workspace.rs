@@ -20,19 +20,23 @@ use gpui::{
 };
 
 use crate::{
+    breakpoints::{Breakpoints, BreakpointsEdited},
     clone_project::CloneView,
     commands::{self, *},
     compare::CompareView,
     completion,
     console::{ConsoleFinished, ConsoleSpec, ConsoleView},
     context_menu::ContextMenu,
+    debug_panel::DebugPanel,
+    debug_session::Debugger,
     detect,
-    docks::{Layout, PROJECT, RUN, STATUS_HEIGHT, TERMINAL, Tool, hint},
+    docks::{DEBUG, Layout, PROJECT, RUN, STATUS_HEIGHT, TERMINAL, Tool, hint},
     editor::Editor,
     file_tree::{FileTree, FileTreeEvent, project_files},
     find_bar::FindBar,
     formatter, frame,
     icons::{self, icon},
+    js_debug,
     languages::Languages,
     local_history::LocalHistory,
     menu_bar,
@@ -54,11 +58,12 @@ use crate::{
     text_prompt::{TextPrompt, TextPromptEvent},
     theme,
     updater::Updater,
+    watches::WatchesEdited,
     widgets::icon_button,
 };
 
 /// La voce che esegue il file aperto, qualunque sia.
-const CURRENT_FILE: &str = "File corrente";
+pub const CURRENT_FILE: &str = "File corrente";
 
 struct Message {
     text: SharedString,
@@ -99,6 +104,12 @@ pub struct Workspace {
     pub merge: Option<(Entity<MergeView>, Subscription)>,
     pub console: Entity<ConsoleView>,
     _console_finished: Subscription,
+    pub debugger: Entity<Debugger>,
+    /// L'avvio nel pannello Esecuzione da fermare con il debug.
+    pub dev_server: Option<u64>,
+    pub debug_panel: Entity<DebugPanel>,
+    _debugger_events: [Subscription; 2],
+    _watches_edited: Subscription,
     /// La barra di ricerca sopra l'editor.
     pub find: FindBar,
     /// La ricerca in tutto il progetto.
@@ -121,6 +132,8 @@ pub struct Workspace {
     /// I server che analizzano il codice.
     pub languages: Languages,
     pub updater: Updater,
+    pub breakpoints: Entity<Breakpoints>,
+    _breakpoints_edited: Subscription,
     pub plugins: PluginHost,
     /// I programmi con cui dialogano i plugin, per plugin e `callback`.
     pub conversations: BTreeMap<(String, String), (Conversation, Task<()>)>,
@@ -210,6 +223,13 @@ impl Workspace {
             panel: None,
         });
         tools.push(Tool {
+            id: DEBUG.into(),
+            title: "Debug".into(),
+            icon: icons::DEBUG.into(),
+            side: DockSide::Bottom,
+            panel: None,
+        });
+        tools.push(Tool {
             id: TERMINAL.into(),
             title: "Terminale".into(),
             icon: icons::TERMINAL.into(),
@@ -222,6 +242,22 @@ impl Workspace {
         let search_events = cx.subscribe_in(&search, window, Self::search_event);
         let console = cx.new(ConsoleView::new);
         let console_finished = cx.subscribe_in(&console, window, Self::console_finished);
+        let breakpoints = cx.new(|_| Breakpoints::default());
+        let breakpoints_edited = cx
+            .subscribe(&breakpoints, |this, _, _: &BreakpointsEdited, cx| {
+                this.save_breakpoints(cx)
+            });
+        let debugger = cx.new(|cx| Debugger::new(breakpoints.clone(), cx));
+        let debug_panel = cx.new(|cx| DebugPanel::new(debugger.clone(), window, cx));
+        let watches_edited = cx.subscribe(
+            &debugger.read(cx).watches().clone(),
+            |this, _, _: &WatchesEdited, cx| this.save_watches(cx),
+        );
+        let debugger_events = [
+            cx.subscribe_in(&debugger, window, Self::debug_event),
+            // Decide quali comandi sono attivi.
+            cx.observe(&debugger, |_, _, cx| cx.notify()),
+        ];
         let session = cx.global::<Settings>().session();
 
         let mut this = Self {
@@ -244,6 +280,11 @@ impl Workspace {
             merge: None,
             console,
             _console_finished: console_finished,
+            debugger,
+            dev_server: None,
+            debug_panel,
+            _debugger_events: debugger_events,
+            _watches_edited: watches_edited,
             find: FindBar::new(window, cx),
             search,
             search_window: None,
@@ -259,6 +300,8 @@ impl Workspace {
             installing: None,
             languages: Languages::default(),
             updater: Updater::default(),
+            breakpoints,
+            _breakpoints_edited: breakpoints_edited,
             plugins,
             conversations: BTreeMap::new(),
             history,
@@ -371,7 +414,12 @@ impl Workspace {
     // --- Schede ---
 
     fn add_tab(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| Editor::new(document, cx));
+        let breakpoints = self.breakpoints.clone();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(document, cx);
+            editor.show_breakpoints(breakpoints, cx);
+            editor
+        });
         let changed = cx.observe_in(&editor, window, |this, editor, window, cx| {
             if editor.update(cx, |editor, _| std::mem::take(&mut editor.typed)) {
                 this.schedule_suggestion(window, cx);
@@ -416,6 +464,7 @@ impl Workspace {
             tree.update(cx, |tree, cx| tree.set_active(path.as_deref(), cx));
         }
         self.reconcile_languages(window, cx);
+        self.update_execution_line(cx);
         self.save_session(cx);
         cx.notify();
     }
@@ -632,6 +681,7 @@ impl Workspace {
         }
         self.emit(Event::DocumentWillSave, editor, window, cx);
         let created = !path.exists();
+        let previous = editor.read(cx).document.path().map(Path::to_owned);
         let result = editor.update(cx, |editor, cx| {
             cx.notify();
             editor.document.save_to(path)
@@ -640,6 +690,14 @@ impl Workspace {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == *editor) {
             tab.autosave_failed = false;
         }
+        if previous.as_deref() != Some(path) {
+            self.breakpoints.update(cx, |breakpoints, cx| {
+                breakpoints.saved_as(previous.as_deref(), path, cx)
+            });
+            editor.update(cx, |editor, cx| editor.update_breakpoints(cx));
+        }
+        // Ora le righe corrispondono a quelle sul disco.
+        self.save_breakpoints(cx);
         let text = editor.read(cx).document.text();
         self.record_saved(path, &text, cx);
         self.document_changed(window, cx);
@@ -789,7 +847,12 @@ impl Workspace {
                         }
                     }
                 }
-                Ok(1) => {}
+                Ok(1) => {
+                    this.update_in(cx, |this, window, cx| {
+                        this.discard_changes(&editors, window, cx)
+                    })
+                    .ok();
+                }
                 _ => return,
             }
             this.update_in(cx, |this, window, cx| then(this, window, cx))
@@ -868,14 +931,14 @@ impl Workspace {
             .then(|| detect::file(&project, path))?
     }
 
-    fn runs_current_file(&self) -> bool {
+    pub fn runs_current_file(&self) -> bool {
         match &self.selected_run {
             Some(name) if name == CURRENT_FILE => true,
             _ => self.configurations.is_empty(),
         }
     }
 
-    fn selected_configuration(&self) -> Option<&RunConfiguration> {
+    pub fn selected_configuration(&self) -> Option<&RunConfiguration> {
         (self.configurations.iter())
             .find(|configuration| Some(&configuration.name) == self.selected_run.as_ref())
             .or(self.configurations.first())
@@ -900,6 +963,11 @@ impl Workspace {
             return;
         };
         self.selected_run = Some(configuration.name.clone());
+        if configuration.command.is_empty() {
+            let name = &configuration.name;
+            self.show(format!("«{name}» si può solo avviare con Debug"), true, cx);
+            return;
+        }
         self.launch(&configuration, &project, window, cx);
     }
 
@@ -930,6 +998,9 @@ impl Workspace {
         if event.spec.plugin.is_none() && callback == INSTALLED {
             self.sdk_installed(event.success, window, cx);
         }
+        if event.spec.plugin.is_none() && callback == js_debug::DOWNLOADED {
+            self.js_debug_downloaded(event.success, window, cx);
+        }
         if let Some(plugin) = event.spec.plugin.as_ref().filter(|_| !callback.is_empty()) {
             let output = ProcessOutput {
                 success: event.success,
@@ -944,6 +1015,7 @@ impl Workspace {
         let mut items: Vec<_> = self
             .configurations
             .iter()
+            .filter(|configuration| !configuration.command.is_empty())
             .map(|configuration| PaletteItem {
                 title: configuration.name.clone().into(),
                 source: match configuration.command == configuration.name {
@@ -955,7 +1027,29 @@ impl Workspace {
                 }),
             })
             .collect();
+        if self.is_available("run.debug", cx) {
+            let debug = self.configurations.iter().filter_map(|configuration| {
+                let program = configuration.debug.as_ref()?.program.clone();
+                Some(PaletteItem {
+                    title: format!("Debug di {}", configuration.name).into(),
+                    source: program.into(),
+                    action: Box::new(DebugConfigurationNamed {
+                        name: configuration.name.clone(),
+                    }),
+                })
+            });
+            items.extend(debug);
+        }
         if let Some(file) = self.current_file(cx) {
+            if file.debug.is_some() && self.is_available("run.debug", cx) {
+                items.push(PaletteItem {
+                    title: format!("Debug di {CURRENT_FILE}").into(),
+                    source: file.name.into(),
+                    action: Box::new(DebugConfigurationNamed {
+                        name: CURRENT_FILE.into(),
+                    }),
+                });
+            }
             items.push(PaletteItem {
                 title: CURRENT_FILE.into(),
                 source: file.command.into(),
@@ -973,7 +1067,7 @@ impl Workspace {
         self.show_palette(items, "Cosa vuoi eseguire?", window, cx);
     }
 
-    fn edit_configurations(
+    pub fn edit_configurations(
         &mut self,
         _: &EditRunConfigurations,
         window: &mut Window,
@@ -1024,7 +1118,8 @@ impl Workspace {
         self.tree.as_ref()?;
         let narrow = menu_bar::is_narrow(window);
         let colors = theme::colors(cx);
-        let running = self.console.read(cx).is_running();
+        let running = self.is_available("run.stop", cx);
+        let can_debug = self.is_available("run.debug", cx);
         let current_file = self.runs_current_file()
             && (self.selected_run.is_some() || self.current_file(cx).is_some());
         let name = match self.selected_configuration() {
@@ -1042,7 +1137,7 @@ impl Workspace {
                 // Se manca spazio si accorcia il nome, non i pulsanti.
                 .min_w(px(32.
                     + if running { 34. } else { 0. }
-                    + if narrow { 34. } else { 68. }))
+                    + if narrow { 34. } else { 102. }))
                 .items_center()
                 .gap_1()
                 .child(
@@ -1079,14 +1174,25 @@ impl Workspace {
                             this.run_selected(&RunSelected, window, cx)
                         })),
                 )
+                .when(!narrow, |controls| {
+                    let tint = if can_debug {
+                        colors.added
+                    } else {
+                        colors.muted
+                    };
+                    controls.child(
+                        button("run-debug", icons::DEBUG, tint)
+                            .tooltip(hint("Debug".into()))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.debug_selected(&DebugSelected, window, cx)
+                            })),
+                    )
+                })
                 .when(running, |controls| {
                     controls.child(
                         button("run-stop", icons::STOP, colors.error)
                             .tooltip(hint("Ferma".into()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.console
-                                    .update(cx, |console, cx| console.stop_current(cx))
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_run(cx))),
                     )
                 })
                 .when(!narrow, |controls| {
@@ -1177,7 +1283,12 @@ impl Workspace {
                 } => this.tree_menu(path, *is_directory, *position, cx),
             },
         );
+        // Quelli del progetto di prima.
+        self.stop_debugging(cx);
+        self.save_breakpoints(cx);
         self.tree = Some((tree, subscription));
+        self.load_breakpoints(cx);
+        self.load_watches(cx);
         self.keeps_session = true;
         self.start = None;
         if let Err(error) = cx.global::<Settings>().remember_project(&path) {
@@ -1206,7 +1317,7 @@ impl Workspace {
     }
 
     /// Aggiorna i documenti senza modifiche se il file è cambiato sul disco.
-    fn reload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for editor in self.all_editors() {
             let mut changed = false;
             editor.update(cx, |editor, cx| {
@@ -1220,6 +1331,7 @@ impl Workspace {
             if let Some(path) = document.path().filter(|_| changed).map(Path::to_owned) {
                 let text = document.text();
                 self.record_text(&path, &text, "Cambiato fuori dall'editor", cx);
+                self.save_breakpoints(cx);
             }
         }
     }
@@ -1914,7 +2026,7 @@ impl Workspace {
                 !matches!(
                     command.id.as_str(),
                     "view.palette" | "view.search-everywhere"
-                )
+                ) && self.is_available(&command.id, cx)
             })
             .map(|command| PaletteItem {
                 title: command.title.clone().into(),
@@ -2378,11 +2490,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::tab_command))
             .on_action(cx.listener(Self::run_selected))
             .on_action(cx.listener(Self::choose_configuration))
+            .on_action(cx.listener(Self::refuse_breakpoint))
             .on_action(cx.listener(Self::edit_configurations))
-            .on_action(cx.listener(|this, _: &StopRun, _, cx| {
-                this.console
-                    .update(cx, |console, cx| console.stop_current(cx))
-            }))
+            .on_action(cx.listener(|this, _: &StopRun, _, cx| this.stop_run(cx)))
+            .map(|root| self.debug_actions(root, cx))
             .on_action(
                 cx.listener(|this, action: &RunConfigurationNamed, window, cx| {
                     this.selected_run = Some(action.name.clone());

@@ -84,7 +84,12 @@ struct Change {
     start: usize,
     removed: String,
     inserted: String,
+    /// Le righe seguite che sono sparite l'ultima volta che è stata fatta o annullata.
+    lost: Vec<Lost>,
 }
+
+/// Una riga seguita che non c'è più: un numero che la distingue e dov'era.
+type Lost = (u64, usize);
 
 #[derive(Debug)]
 struct Transaction {
@@ -118,6 +123,12 @@ pub struct Document {
     syntax: RefCell<Vec<State>>,
     /// Vedi [`Document::take_changes`].
     changes: Vec<(Range<usize>, usize)>,
+    /// Vedi [`Document::track_lines`].
+    tracked: Vec<(usize, Option<usize>)>,
+    /// Vedi [`Document::lost_lines`].
+    lost: Vec<(usize, u64)>,
+    /// Vedi [`Document::restored_lines`].
+    restored: Vec<(u64, usize)>,
 }
 
 fn next_version() -> u64 {
@@ -154,6 +165,9 @@ impl Document {
             read_only: false,
             syntax: RefCell::default(),
             changes: Vec::new(),
+            tracked: Vec::new(),
+            lost: Vec::new(),
+            restored: Vec::new(),
         }
     }
 
@@ -288,7 +302,25 @@ impl Document {
 
     /// Rilegge il file se è cambiato sul disco. Non tocca un documento modificato.
     pub fn reload(&mut self) -> io::Result<bool> {
-        let Some(path) = self.path.clone().filter(|_| !self.is_modified()) else {
+        match self.is_modified() {
+            true => Ok(false),
+            false => self.read_again(),
+        }
+    }
+
+    /// Rinuncia alle modifiche non salvate. Le annulla una per una, così le righe seguite
+    /// tornano dov'erano, comprese quelle eliminate. Se il file nel frattempo è cambiato, o
+    /// il punto salvato non si raggiunge più, lo rilegge.
+    pub fn discard_changes(&mut self) -> io::Result<()> {
+        if let Some(saved) = self.saved_at {
+            while self.undo.len() > saved && self.undo() {}
+            while self.undo.len() < saved && self.redo() {}
+        }
+        self.read_again().map(drop)
+    }
+
+    fn read_again(&mut self) -> io::Result<bool> {
+        let Some(path) = self.path.clone() else {
             return Ok(false);
         };
         let new = Self::open(&path)?;
@@ -296,7 +328,13 @@ impl Document {
             return Ok(false);
         }
         let selection = self.selection;
-        *self = new;
+        self.move_tracked(&(0..self.len()), &new.text());
+        *self = Self {
+            tracked: std::mem::take(&mut self.tracked),
+            lost: std::mem::take(&mut self.lost),
+            restored: std::mem::take(&mut self.restored),
+            ..new
+        };
         self.set_selection(selection);
         Ok(true)
     }
@@ -740,12 +778,14 @@ impl Document {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(transaction) = self.undo.pop() else {
+        let Some(mut transaction) = self.undo.pop() else {
             return false;
         };
-        for change in transaction.changes.iter().rev() {
+        for change in transaction.changes.iter_mut().rev() {
             let end = change.start + change.inserted.len();
-            self.splice(change.start..end, &change.removed);
+            let lost = self.splice(change.start..end, &change.removed);
+            self.restored
+                .extend(std::mem::replace(&mut change.lost, lost));
         }
         self.set_selection(transaction.before);
         self.redo.push(transaction);
@@ -753,12 +793,14 @@ impl Document {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(transaction) = self.redo.pop() else {
+        let Some(mut transaction) = self.redo.pop() else {
             return false;
         };
-        for change in &transaction.changes {
+        for change in &mut transaction.changes {
             let end = change.start + change.removed.len();
-            self.splice(change.start..end, &change.inserted);
+            let lost = self.splice(change.start..end, &change.inserted);
+            self.restored
+                .extend(std::mem::replace(&mut change.lost, lost));
         }
         self.set_selection(transaction.after);
         self.undo.push(transaction);
@@ -829,11 +871,12 @@ impl Document {
     fn apply(&mut self, range: Range<usize>, text: &str) -> Change {
         let removed = self.slice(range.clone());
         let start = range.start;
-        self.splice(range, text);
+        let lost = self.splice(range, text);
         Change {
             start,
             removed,
             inserted: text.to_owned(),
+            lost,
         }
     }
 
@@ -844,7 +887,79 @@ impl Document {
         std::mem::take(&mut self.changes)
     }
 
-    fn splice(&mut self, range: Range<usize>, text: &str) {
+    /// Segue queste righe mentre il testo cambia, al posto di quelle di prima.
+    pub fn track_lines(&mut self, lines: impl IntoIterator<Item = usize>) {
+        self.tracked = lines.into_iter().map(|line| (line, Some(line))).collect();
+        self.lost.clear();
+        self.restored.clear();
+    }
+
+    /// Le righe passate a [`Document::track_lines`] e dove sono ora. `None` se non ci sono
+    /// più. Vale anche per un file riletto dal disco, non per i registri.
+    pub fn tracked_lines(&self) -> &[(usize, Option<usize>)] {
+        &self.tracked
+    }
+
+    /// Le righe passate a [`Document::track_lines`] che non ci sono più, con un numero che
+    /// le riconosce se la modifica si annulla.
+    pub fn lost_lines(&self) -> &[(usize, u64)] {
+        &self.lost
+    }
+
+    /// Le righe sparite che annullando, o ripetendo, sono tornate: il numero dato da
+    /// [`Document::lost_lines`] e dove sono ora. Bisogna ricominciare a seguirle.
+    pub fn restored_lines(&self) -> &[(u64, usize)] {
+        &self.restored
+    }
+
+    /// Da chiamare prima di sostituire `range` con `text`. Restituisce le righe sparite.
+    fn move_tracked(&mut self, range: &Range<usize>, text: &str) -> Vec<Lost> {
+        if self.tracked.is_empty() && self.restored.is_empty() {
+            return Vec::new();
+        }
+        let (first, last) = (self.line_of(range.start), self.line_of(range.end));
+        let inserted = text.matches('\n').count();
+        let tracked = self.tracked.iter().filter_map(|(_, line)| *line);
+        let mut lines = tracked.chain(self.restored.iter().map(|(_, line)| *line));
+        let touched = lines.any(|line| (first..=last).contains(&line));
+        let (old, new) = match touched {
+            true => {
+                let (start, end) = (self.line_start(first), self.content_end(last));
+                let before = self.slice(start..range.start);
+                let after = self.slice(range.end..end);
+                (self.slice(start..end), format!("{before}{text}{after}"))
+            }
+            false => Default::default(),
+        };
+        let moves = LineMoves::new(&old, &new);
+        let moved = |line: usize| match line {
+            line if line > last => Some(line - last + first + inserted),
+            line if line >= first => moves.find(line - first).map(|at| first + at),
+            unchanged => Some(unchanged),
+        };
+        let mut lost = Vec::new();
+        for (from, line) in &mut self.tracked {
+            let Some(before) = *line else {
+                continue;
+            };
+            *line = moved(before);
+            if line.is_none() {
+                let id = next_version();
+                self.lost.push((*from, id));
+                lost.push((id, before));
+            }
+        }
+        self.restored.retain_mut(|(_, line)| {
+            let now = moved(*line);
+            *line = now.unwrap_or_default();
+            now.is_some()
+        });
+        lost
+    }
+
+    /// Restituisce le righe seguite che sono sparite.
+    fn splice(&mut self, range: Range<usize>, text: &str) -> Vec<Lost> {
+        let lost = self.move_tracked(&range, text);
         self.will_change(range.start);
         // Nessuno le sta prendendo.
         if self.changes.len() >= MAX_CHANGES {
@@ -855,6 +970,7 @@ impl Document {
         let end = self.rope.byte_to_char(range.end);
         self.rope.remove(start..end);
         self.rope.insert(start, text);
+        lost
     }
 }
 
@@ -873,4 +989,57 @@ fn shift(offset: usize, edits: &[TextEdit]) -> usize {
         }
     }
     offset.strict_add_signed(delta)
+}
+
+/// Dove finiscono le righe di un pezzo di testo sostituito da un altro.
+struct LineMoves<'a> {
+    old: Vec<&'a str>,
+    new: Vec<&'a str>,
+    /// Righe uguali all'inizio e alla fine.
+    prefix: usize,
+    suffix: usize,
+}
+
+impl<'a> LineMoves<'a> {
+    fn new(old: &'a str, new: &'a str) -> Self {
+        let old: Vec<_> = old.split('\n').collect();
+        let new: Vec<_> = new.split('\n').collect();
+        let same = |(old, new): &(&&str, &&str)| old == new;
+        let prefix = old.iter().zip(&new).take_while(same).count();
+        let rest = (old[prefix..].iter().rev()).zip(new[prefix..].iter().rev());
+        let suffix = rest.take_while(same).count();
+        Self {
+            old,
+            new,
+            prefix,
+            suffix,
+        }
+    }
+
+    fn find(&self, line: usize) -> Option<usize> {
+        if line < self.prefix {
+            return Some(line);
+        }
+        if line >= self.old.len() - self.suffix {
+            return Some(line + self.new.len() - self.old.len());
+        }
+        let old = &self.old[self.prefix..self.old.len() - self.suffix];
+        let new = &self.new[self.prefix..self.new.len() - self.suffix];
+        let line = line - self.prefix;
+        // Una riga spostata o rientrata. Tra più righe uguali conta l'ordine.
+        let text = old[line].trim();
+        let equal = |other: &&str| !text.is_empty() && other.trim() == text;
+        let earlier = old[..line].iter().filter(|other| equal(other)).count();
+        let mut found = (0..new.len()).filter(|at| equal(&new[*at]));
+        let at = match found.nth(earlier) {
+            Some(at) => at,
+            None if new.is_empty() => return None,
+            // Righe riscritte, spezzate o unite: gli estremi restano estremi.
+            None if old.len() == new.len() => line,
+            None if line == 0 => 0,
+            None if line + 1 == old.len() => new.len() - 1,
+            None => return None,
+        };
+        Some(self.prefix + at)
+    }
 }

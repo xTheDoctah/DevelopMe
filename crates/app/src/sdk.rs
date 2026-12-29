@@ -10,7 +10,7 @@ use developme_plugin_api::Process;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{process, project::ProjectFile};
+use crate::{js_debug, process, project::ProjectFile};
 
 /// Usare ciò che c'è nel sistema, anche se un altro file del progetto chiede altro.
 pub const SYSTEM: &str = "system";
@@ -84,9 +84,11 @@ pub struct Sdks {
     pub nvm: PathBuf,
     /// La prima è quella in cui si scaricano i nuovi.
     pub jdks: Vec<PathBuf>,
+    /// Dove si scarica js-debug.
+    pub js_debug: PathBuf,
 }
 
-fn numbers(version: &str) -> Vec<u64> {
+pub fn numbers(version: &str) -> Vec<u64> {
     let parts = version.trim_start_matches('v').split(['.', '+', '_', '-']);
     parts.map_while(|part| part.parse().ok()).collect()
 }
@@ -154,6 +156,7 @@ impl Sdks {
         Self {
             nvm: nvm.unwrap_or_else(|| home.join(".nvm")),
             jdks,
+            js_debug: js_debug::folder(),
         }
     }
 
@@ -533,69 +536,86 @@ impl JdkRelease {
     }
 
     pub fn download(&self, folder: &Path) -> Process {
-        let archive = self.archive(folder).display().to_string();
-        Process {
-            program: "curl".into(),
-            arguments: [
-                "--fail",
-                "--location",
-                "--proto",
-                "=https",
-                "--progress-bar",
-                "--output",
-                &archive,
-                &self.link,
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-            directory: folder.to_owned(),
-            ..Process::default()
-        }
+        download(&self.link, &self.archive(folder), folder)
     }
 
-    /// Controlla l'archivio, lo estrae di fianco e solo alla fine gli dà il nome
-    /// definitivo. Va chiamata in background.
+    /// Restituisce la cartella del JDK. Va chiamata in background.
     pub fn install(&self, folder: &Path) -> Result<PathBuf, String> {
-        let archive = self.archive(folder);
-        let unpacked = folder.join(format!(".temurin-{}.unpacked", self.version));
-        let result = self.unpack(&archive, &unpacked, folder);
-        fs::remove_file(&archive).ok();
-        fs::remove_dir_all(&unpacked).ok();
-        result
-    }
-
-    fn unpack(&self, archive: &Path, unpacked: &Path, folder: &Path) -> Result<PathBuf, String> {
-        let explain = |error: io::Error| format!("JDK non installato: {error}");
-        let checksum = checksum(archive).map_err(explain)?;
-        if !checksum.eq_ignore_ascii_case(&self.checksum) {
-            return Err("JDK non installato: il file scaricato è danneggiato, riprova".into());
-        }
         let target = folder.join(format!("temurin-{}", self.version));
-        if target.exists() {
-            return Ok(target);
-        }
-        fs::remove_dir_all(unpacked).ok();
-        fs::create_dir_all(unpacked).map_err(explain)?;
-        // Anche Windows ha `tar`, e il suo apre pure gli zip.
-        let output = process::run(&Process {
-            program: "tar".into(),
-            arguments: vec![
-                "-xf".into(),
-                archive.display().to_string(),
-                "-C".into(),
-                unpacked.display().to_string(),
-            ],
-            directory: folder.to_owned(),
-            ..Process::default()
-        });
-        if !output.success {
-            return Err(format!("JDK non installato: {}", output.stderr.trim()));
-        }
-        let inside = folders(unpacked).next();
-        let inside = inside.ok_or("JDK non installato: l'archivio è vuoto")?;
-        fs::rename(inside, &target).map_err(explain)?;
+        install_archive(&self.archive(folder), &self.checksum, &target, "JDK")?;
         Ok(target)
     }
+}
+
+/// Scarica un file mostrando i progressi.
+pub fn download(link: &str, archive: &Path, folder: &Path) -> Process {
+    let archive = archive.display().to_string();
+    Process {
+        program: "curl".into(),
+        arguments: [
+            "--fail",
+            "--location",
+            "--proto",
+            "=https",
+            "--progress-bar",
+            "--output",
+            &archive,
+            link,
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        directory: folder.to_owned(),
+        ..Process::default()
+    }
+}
+
+/// Controlla l'archivio, lo estrae di fianco e solo alla fine dà alla sua unica cartella il
+/// nome definitivo. L'archivio si cancella in ogni caso. Va chiamata in background.
+pub fn install_archive(
+    archive: &Path,
+    checksum: &str,
+    target: &Path,
+    title: &str,
+) -> Result<(), String> {
+    let mut unpacked = archive.as_os_str().to_owned();
+    unpacked.push(".unpacked");
+    let unpacked = PathBuf::from(unpacked);
+    let result = unpack(archive, checksum, &unpacked, target);
+    fs::remove_file(archive).ok();
+    fs::remove_dir_all(&unpacked).ok();
+    result.map_err(|error| format!("{title} non installato: {error}"))
+}
+
+fn unpack(archive: &Path, expected: &str, unpacked: &Path, target: &Path) -> Result<(), String> {
+    let explain = |error: io::Error| error.to_string();
+    if !checksum(archive)
+        .map_err(explain)?
+        .eq_ignore_ascii_case(expected)
+    {
+        return Err("il file scaricato è danneggiato, riprova".into());
+    }
+    if target.exists() {
+        return Ok(());
+    }
+    fs::remove_dir_all(unpacked).ok();
+    fs::create_dir_all(unpacked).map_err(explain)?;
+    // Anche Windows ha `tar`, e il suo apre pure gli zip.
+    let output = process::run(&Process {
+        program: "tar".into(),
+        arguments: vec![
+            "-xf".into(),
+            archive.display().to_string(),
+            "-C".into(),
+            unpacked.display().to_string(),
+        ],
+        directory: unpacked.to_owned(),
+        ..Process::default()
+    });
+    if !output.success {
+        return Err(output.stderr.trim().to_owned());
+    }
+    let inside = folders(unpacked).next().ok_or("l'archivio è vuoto")?;
+    fs::rename(inside, target).map_err(explain)
 }
 
 #[cfg(test)]
@@ -612,6 +632,7 @@ mod tests {
         let sdks = Sdks {
             nvm: root.join("nvm"),
             jdks: vec![root.join("jdks")],
+            js_debug: root.join("js-debug"),
         };
         for version in ["18.20.1", "20.9.0", "20.11.0"] {
             let folder = if cfg!(windows) { "" } else { "versions/node" };

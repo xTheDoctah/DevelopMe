@@ -1,15 +1,12 @@
 //! Dialogo con i language server, i programmi che analizzano il codice per gli editor.
 //!
-//! Il protocollo è LSP: messaggi JSON sull'ingresso e sull'uscita del programma, ciascuno
-//! preceduto dalla sua lunghezza.
+//! Il protocollo è LSP, sui messaggi di [`crate::framed`].
 
 use std::{
     collections::HashMap,
-    io::{self, BufRead, BufReader, Read, Write},
+    io,
     path::{Path, PathBuf},
     sync::mpsc,
-    thread,
-    time::Duration,
 };
 
 use async_channel::{Receiver, Sender};
@@ -17,19 +14,11 @@ use developme_core::Document;
 use developme_plugin_api::Process;
 use serde_json::{Value, json};
 
-use crate::process::{self, Piped, Running};
+pub use crate::framed::Incoming;
+use crate::{framed, process::Running};
 
-/// Oltre, il messaggio non può che essere sbagliato.
-const LARGEST_MESSAGE: usize = 64 * 1024 * 1024;
-const LARGEST_HEADER: u64 = 8 * 1024;
 /// Notifiche per chi sviluppa il server: possono essere molte e lunghe.
 const IGNORED: [&str; 3] = ["window/logMessage", "$/progress", "telemetry/event"];
-
-pub enum Incoming {
-    Message(Value),
-    /// Il server è finito. Contiene l'ultima riga che ha scritto tra gli errori.
-    Closed(String),
-}
 
 type Answer = Result<Value, String>;
 
@@ -44,24 +33,12 @@ pub struct Client {
 
 impl Client {
     pub fn start(process: &Process) -> io::Result<(Self, Receiver<Incoming>)> {
-        let Piped {
-            running,
-            input,
-            output,
-            errors,
-        } = process::pipe(process)?;
-        let (outgoing, messages) = mpsc::channel();
-        // In un thread: un server occupato non deve bloccare l'interfaccia.
-        thread::spawn(move || write_all(input, &messages));
-        let (sender, incoming) = async_channel::unbounded();
-        thread::spawn(move || {
-            let problem = read_all(BufReader::new(output), &sender);
-            let errors = (errors.recv_timeout(Duration::from_millis(500))).unwrap_or_default();
-            let last = errors.lines().map(str::trim).rfind(|line| !line.is_empty());
-            let reason = last.map(str::to_owned).or(problem).unwrap_or_default();
-            sender.send_blocking(Incoming::Closed(reason)).ok();
-        });
-        Ok((Self::new(outgoing, Some(running)), incoming))
+        let connection = framed::start(process, |message| {
+            let method = message["method"].as_str();
+            method.is_some_and(|method| IGNORED.contains(&method))
+        })?;
+        let client = Self::new(connection.outgoing, Some(connection.running));
+        Ok((client, connection.incoming))
     }
 
     fn new(outgoing: mpsc::Sender<Value>, running: Option<Running>) -> Self {
@@ -149,66 +126,6 @@ fn message(id: Option<i64>, method: &str, params: Value) -> Value {
     message
 }
 
-fn write_all(mut input: impl Write, messages: &mpsc::Receiver<Value>) {
-    for message in messages {
-        let body = message.to_string();
-        let written = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
-        if written.and_then(|()| input.flush()).is_err() {
-            break;
-        }
-    }
-}
-
-/// Finché il server scrive. Restituisce l'errore che ha interrotto la lettura.
-fn read_all(mut output: impl BufRead, sender: &Sender<Incoming>) -> Option<String> {
-    loop {
-        let message = match read(&mut output) {
-            Ok(message) => message?,
-            Err(error) => return Some(error.to_string()),
-        };
-        let method = message["method"].as_str();
-        if method.is_some_and(|method| IGNORED.contains(&method)) {
-            continue;
-        }
-        if sender.send_blocking(Incoming::Message(message)).is_err() {
-            return None;
-        }
-    }
-}
-
-/// Il prossimo messaggio, o `None` se il server ha chiuso l'uscita.
-fn read(output: &mut impl BufRead) -> io::Result<Option<Value>> {
-    let invalid = |text: &str| io::Error::new(io::ErrorKind::InvalidData, text);
-    let mut length = None;
-    loop {
-        let mut line = Vec::new();
-        let count = (output.by_ref().take(LARGEST_HEADER)).read_until(b'\n', &mut line)?;
-        if count == 0 && length.is_none() {
-            return Ok(None);
-        }
-        if line.last() != Some(&b'\n') {
-            return Err(invalid("intestazione interrotta"));
-        }
-        let line = String::from_utf8_lossy(&line);
-        let line = line.trim();
-        if line.is_empty() {
-            break;
-        }
-        let (name, value) = (line.split_once(':')).ok_or_else(|| invalid("risposta non valida"))?;
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            let value = value.trim().parse::<usize>();
-            length = Some(value.map_err(|_| invalid("lunghezza non valida"))?);
-        }
-    }
-    let length = length.ok_or_else(|| invalid("lunghezza mancante"))?;
-    if length > LARGEST_MESSAGE {
-        return Err(invalid("messaggio troppo grande"));
-    }
-    let mut body = vec![0; length];
-    output.read_exact(&mut body)?;
-    Ok(Some(serde_json::from_slice(&body)?))
-}
-
 // --- Percorsi e posizioni ---
 
 pub fn uri_of(path: &Path) -> String {
@@ -289,75 +206,8 @@ pub fn offset(document: &Document, position: &Value) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Consegna un byte alla volta.
-    struct Slow<'a>(&'a [u8]);
-
-    impl Read for Slow<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let Some((first, rest)) = self.0.split_first() else {
-                return Ok(0);
-            };
-            buffer[0] = *first;
-            self.0 = rest;
-            Ok(1)
-        }
-    }
-
-    fn messages(output: impl BufRead) -> (Vec<Value>, Option<String>) {
-        let (sender, receiver) = async_channel::unbounded();
-        let problem = read_all(output, &sender);
-        drop(sender);
-        let mut found = Vec::new();
-        while let Ok(Incoming::Message(message)) = receiver.recv_blocking() {
-            found.push(message);
-        }
-        (found, problem)
-    }
-
-    fn framed(values: &[Value]) -> Vec<u8> {
-        let (sender, receiver) = mpsc::channel();
-        for value in values {
-            sender.send(value.clone()).unwrap();
-        }
-        drop(sender);
-        let mut bytes = Vec::new();
-        write_all(&mut bytes, &receiver);
-        bytes
-    }
-
-    #[test]
-    fn messages_are_split_wherever_they_arrive() {
-        let sent = [
-            json!({"method": "a", "params": "è😀"}),
-            json!({"id": 1, "result": null}),
-        ];
-        let bytes = framed(&sent);
-        assert_eq!(messages(bytes.as_slice()), (sent.to_vec(), None));
-        let slow = BufReader::with_capacity(1, Slow(&bytes));
-        assert_eq!(messages(slow), (sent.to_vec(), None));
-
-        let noisy = framed(&[json!({"method": "window/logMessage"}), sent[0].clone()]);
-        assert_eq!(messages(noisy.as_slice()).0, sent[..1]);
-        let other = b"content-type: x\r\nCONTENT-LENGTH:2\r\n\r\n{}";
-        assert_eq!(messages(&other[..]), (vec![json!({})], None));
-    }
-
-    #[test]
-    fn invalid_messages_end_the_reading() {
-        for bytes in [
-            "ciao\n",
-            "Content-Length: x\r\n\r\n{}",
-            "Content-Length: 99999999999\r\n\r\n{}",
-            "Content-Length: 9\r\n\r\n{}",
-            "Content-Length: 2\r\n",
-            "Content-Length: 2\r\n\r\n{!",
-            "X: 1\r\n\r\n{}",
-        ] {
-            let (found, problem) = messages(bytes.as_bytes());
-            assert!(found.is_empty() && problem.is_some(), "{bytes:?}");
-        }
-    }
+    #[cfg(unix)]
+    use crate::process;
 
     #[test]
     fn answers_reach_who_asked() {

@@ -110,9 +110,12 @@ impl Workspace {
             return;
         }
         self.with_changes_handled(self.all_editors(), window, cx, |this, window, cx| {
+            this.stop_debugging(cx);
             this.tree = None;
             this.selected_run = None;
             this.reload_configurations(cx);
+            this.load_breakpoints(cx);
+            this.load_watches(cx);
             this.remove_tabs(&this.all_editors(), window, cx);
             this.document_changed(window, cx);
             this.emit(Event::ProjectChanged, &this.editor().clone(), window, cx);

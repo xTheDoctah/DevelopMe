@@ -7,7 +7,11 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{project::Module, run::RunConfiguration};
+use crate::{
+    dev_server,
+    project::Module,
+    run::{self, DebugConfiguration, RunConfiguration},
+};
 
 /// Cartelle che contengono risultati o dipendenze, non progetti.
 const SKIPPED: [&str; 7] = [
@@ -124,11 +128,16 @@ pub fn commands(root: &Path, modules: &[Module]) -> Vec<RunConfiguration> {
         let Some(tool) = TOOLS.iter().find(|tool| tool.kind == module.kind) else {
             continue;
         };
-        let commands = (tool.commands)(&root.join(&module.directory)).into_iter();
+        let folder = root.join(&module.directory);
+        let commands = (tool.commands)(&folder).into_iter();
         found.extend(commands.map(|command| RunConfiguration {
             name: match module.directory.as_str() {
                 "" => command.clone(),
                 directory => format!("{command} ({directory})"),
+            },
+            debug: match tool.kind {
+                "node" => angular_debug(&folder, &command),
+                _ => None,
             },
             command,
             directory: module.directory.clone(),
@@ -202,6 +211,9 @@ pub fn file(root: &Path, file: &Path) -> Option<RunConfiguration> {
             }
         }
     };
+    // Bun ha un debugger tutto suo.
+    let debug = file_debug(extension, &relative.to_string_lossy());
+    let debug = debug.filter(|_| !command.starts_with("bun "));
     Some(RunConfiguration {
         name: file.file_name()?.to_string_lossy().into_owned(),
         command,
@@ -210,11 +222,29 @@ pub fn file(root: &Path, file: &Path) -> Option<RunConfiguration> {
             .ok()?
             .to_string_lossy()
             .into_owned(),
+        debug,
         ..RunConfiguration::default()
     })
 }
 
-fn subfolders(root: &Path) -> Vec<String> {
+/// Come eseguire un solo file con il debugger, senza una configurazione. `program` è relativo
+/// alla cartella in cui si esegue. I linguaggi che non sono qui la richiedono.
+fn file_debug(extension: &str, program: &str) -> Option<DebugConfiguration> {
+    let adapter = match extension {
+        "py" => run::PYTHON,
+        "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => run::NODE,
+        "java" => run::JAVA,
+        _ => return None,
+    };
+    Some(DebugConfiguration {
+        adapter: adapter.into(),
+        program: program.into(),
+        ..DebugConfiguration::default()
+    })
+}
+
+/// Le sottocartelle dirette, senza quelle nascoste, di dipendenze e di risultati.
+pub fn subfolders(root: &Path) -> Vec<String> {
     let mut folders: Vec<_> = fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -495,6 +525,67 @@ fn node(folder: &Path) -> Vec<String> {
     found
 }
 
+/// Come esaminare nel browser un progetto di Angular, se `command` ne avvia il server.
+fn angular_debug(folder: &Path, command: &str) -> Option<DebugConfiguration> {
+    const SERVE: &str = "ng serve";
+    let workspace = read_json(&folder.join("angular.json"));
+    let projects = workspace["projects"].as_object()?;
+    let package = read_json(&folder.join("package.json"));
+    let script = command.split_once(" run ").map(|(_, name)| name);
+    let script = script.and_then(|name| package["scripts"][name].as_str());
+    let (_, options) = script.unwrap_or(command).split_once(SERVE)?;
+    // Uno script può continuare con altri comandi.
+    let options = options.split(['&', '|', ';']).next().unwrap_or_default();
+    let words: Vec<_> = options.split_whitespace().collect();
+    let flag = |name: &str| {
+        let mut rest = words
+            .iter()
+            .skip_while(|word| word.split('=').next() != Some(name));
+        let first = rest.next()?;
+        let value = first.split_once('=').map(|(_, value)| value);
+        Some(value.or(rest.next().copied()).unwrap_or_default())
+    };
+
+    // Il progetto indicato, o il primo che si può avviare.
+    let serve = |project: &Value| {
+        // Le versioni vecchie e i file scritti a mano possono usare l'altro nome.
+        let targets = ["architect", "targets"].map(|name| project[name]["serve"].clone());
+        targets.into_iter().find(|serve| !serve.is_null())
+    };
+    let named = words.first().and_then(|name| projects.get(*name));
+    let serve = named
+        .and_then(serve)
+        .or_else(|| projects.values().find_map(serve))?;
+    let default = serve["defaultConfiguration"].as_str().unwrap_or_default();
+    let configured = |name: &str| {
+        let more = &serve["configurations"][default][name];
+        [more, &serve["options"][name]]
+            .into_iter()
+            .find(|value| !value.is_null())
+            .cloned()
+    };
+    let port = flag("--port").and_then(|port| port.parse().ok());
+    let port = port
+        .or_else(|| configured("port")?.as_u64())
+        .unwrap_or(4200);
+    let secure = match flag("--ssl") {
+        Some(value) => value != "false",
+        None => configured("ssl") == Some(true.into()),
+    };
+    let scheme = if secure { "https" } else { "http" };
+    let address = format!("{scheme}://localhost:{port}");
+    Some(DebugConfiguration {
+        adapter: run::BROWSER.into(),
+        // Quello predefinito si può omettere.
+        program: if address == dev_server::DEFAULT {
+            String::new()
+        } else {
+            address
+        },
+        ..DebugConfiguration::default()
+    })
+}
+
 // --- Python ---
 
 #[derive(Clone, Copy, PartialEq)]
@@ -577,6 +668,121 @@ fn python_command(folder: &Path) -> String {
     }
 }
 
+/// Dove si trova l'interprete di un progetto.
+pub enum Interpreter {
+    /// In un ambiente virtuale del progetto.
+    Local(PathBuf),
+    /// Un programma da cercare nel `PATH`.
+    System(&'static str),
+    /// Lo sa lo strumento che gestisce l'ambiente, che risponde senza crearlo.
+    Managed {
+        tool: &'static str,
+        arguments: Vec<String>,
+        /// Risponde con la cartella dell'ambiente, non con l'interprete.
+        is_folder: bool,
+        /// Il comando che crea l'ambiente.
+        create: &'static str,
+    },
+    /// L'ambiente non c'è ancora: lo crea questo comando.
+    Missing(&'static str),
+}
+
+pub struct PythonProject {
+    pub folder: PathBuf,
+    pub interpreter: Interpreter,
+    /// Come aggiungere debugpy, da mostrare all'utente.
+    pub install_debugpy: String,
+}
+
+/// Il Python delle dipendenze del progetto a cui appartiene `directory`, come programma da
+/// avviare direttamente e non come comando di shell.
+pub fn python_project(root: &Path, directory: &Path) -> PythonProject {
+    let above = || (directory.ancestors()).take_while(|folder| folder.starts_with(root));
+    let folder = above()
+        .find(|folder| existing_python(folder).is_some() || has_any(folder, &PYTHON_FILES[..6]))
+        .unwrap_or(directory);
+    // Chi fa parte di un workspace di uv può non dirlo nei suoi file.
+    let in_uv = || above().any(|folder| Environment::of(folder) == Environment::Uv);
+    let environment = match Environment::of(folder) {
+        Environment::Pip if in_uv() => Environment::Uv,
+        environment => environment,
+    };
+    let local = || existing_python(folder).map(|python| folder.join(python));
+    // Un workspace di uv ha un solo ambiente, nella cartella più in alto.
+    let shared = || above().find_map(|folder| Some(folder.join(existing_python(folder)?)));
+    let managed = |tool, arguments: &[&str], create| Interpreter::Managed {
+        tool,
+        arguments: arguments.iter().map(|&argument| argument.into()).collect(),
+        is_folder: tool == "hatch",
+        create,
+    };
+    let or_local = |other: Interpreter| local().map_or(other, Interpreter::Local);
+    let (interpreter, install) = match environment {
+        Environment::Uv => (
+            shared().map_or(Interpreter::Missing("uv sync"), Interpreter::Local),
+            "`uv add --dev debugpy`".to_owned(),
+        ),
+        Environment::Poetry => (
+            or_local(managed(
+                "poetry",
+                &["env", "info", "--executable"],
+                "poetry install",
+            )),
+            "`poetry add --group dev debugpy`".to_owned(),
+        ),
+        Environment::Pdm => (
+            or_local(managed("pdm", &["info", "--python"], "pdm install")),
+            "`pdm add --dev debugpy`".to_owned(),
+        ),
+        Environment::Pipenv => (
+            or_local(managed("pipenv", &["--py"], "pipenv install --dev")),
+            "`pipenv install --dev debugpy`".to_owned(),
+        ),
+        Environment::Hatch => (
+            managed("hatch", &["env", "find"], "hatch env create"),
+            "debugpy tra le `dependencies` dell'ambiente di Hatch".to_owned(),
+        ),
+        Environment::Conda => {
+            let name = conda_name(folder).unwrap_or_default();
+            let script = "import sys; print(sys.executable)";
+            (
+                managed(
+                    "conda",
+                    &["run", "-n", &name, "python", "-c", script],
+                    "conda env create -f environment.yml",
+                ),
+                format!("`conda install -n {name} debugpy`"),
+            )
+        }
+        Environment::Pip => match shared() {
+            Some(python) => {
+                let quoted = quote(&python.display().to_string());
+                let install = format!("`{quoted} -m pip install debugpy`");
+                (Interpreter::Local(python), install)
+            }
+            // Molti sistemi non permettono di aggiungere pacchetti al loro Python.
+            None => (
+                Interpreter::System(system_python()),
+                format!(
+                    "`{} -m venv .venv` e poi `{} -m pip install debugpy`",
+                    system_python(),
+                    virtual_python(".venv")
+                ),
+            ),
+        },
+    };
+    PythonProject {
+        folder: folder.to_owned(),
+        interpreter,
+        install_debugpy: install,
+    }
+}
+
+/// L'interprete di un ambiente virtuale.
+pub fn python_in(environment: &Path) -> PathBuf {
+    virtual_python(&environment.display().to_string()).into()
+}
+
 fn python(folder: &Path) -> Vec<String> {
     if !has_any(folder, &PYTHON_FILES) {
         return Vec::new();
@@ -634,6 +840,8 @@ fn python(folder: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn project(root: &Path) -> Vec<RunConfiguration> {
@@ -729,6 +937,55 @@ mod tests {
                 "npm install"
             ]
         );
+    }
+
+    /// Gli indirizzi proposti per il debug nel browser, con questo script e questo `serve`.
+    fn page(script: &str, serve: &str) -> Vec<(String, String)> {
+        let folder = tempfile::tempdir().unwrap();
+        let package = json!({"scripts": {"start": script, "build": "ng build"}});
+        let serve: Value = serde_json::from_str(serve).unwrap();
+        let workspace = json!({"projects": {
+            "libreria": {"architect": {"build": {}}},
+            "web": {"architect": {"serve": serve}},
+            "altro": {"targets": {"serve": {"options": {"port": 4400}}}},
+        }});
+        for (name, value) in [("package.json", package), ("angular.json", workspace)] {
+            fs::write(folder.path().join(name), value.to_string()).unwrap();
+        }
+        let found = commands(folder.path(), &modules(folder.path()));
+        let found = found.into_iter().filter_map(|found| {
+            let debug = found.debug?;
+            assert_eq!(debug.adapter, run::BROWSER);
+            Some((found.command, debug.program))
+        });
+        found.collect()
+    }
+
+    #[test]
+    fn angular_is_debugged_in_the_browser() {
+        let start = |address: &str| vec![("npm run start".to_owned(), address.to_owned())];
+        let served = r#"{"options": {"port": 5000}, "defaultConfiguration": "sviluppo",
+            "configurations": {"sviluppo": {"ssl": true}}}"#;
+        for (script, serve, address) in [
+            ("ng serve web", "{}", ""),
+            ("ng serve web", served, "https://localhost:5000"),
+            ("ng serve altro", "{}", "http://localhost:4400"),
+            (
+                "ng serve web --port=4300 --open",
+                served,
+                "https://localhost:4300",
+            ),
+            (
+                "ng serve web --ssl false --port 1 && echo --port 2",
+                served,
+                "http://localhost:1",
+            ),
+        ] {
+            assert_eq!(page(script, serve), start(address), "{script}");
+        }
+        // Senza uno script che lo avvia si propone già `ng serve`.
+        let found = page("vite", "{}");
+        assert_eq!(found[0].0, "npx ng serve");
     }
 
     #[test]
@@ -875,6 +1132,22 @@ mod tests {
         assert_eq!(run(&[("A.java", "class A {}")], "A.java"), None);
         assert_eq!(run(&[("a.txt", "")], "a.txt"), None);
     }
+
+    #[test]
+    fn a_java_file_can_be_debugged_alone() {
+        let folder = folder(&[("app/pom.xml", ""), ("app/src/A.java", JAVA_MAIN)]);
+        let path = folder.path().join("app/src/A.java");
+        let found = file(folder.path(), &path).unwrap();
+        let debug = found.debug.unwrap();
+        assert_eq!(
+            (found.directory.as_str(), debug.adapter.as_str()),
+            ("app", run::JAVA)
+        );
+        let program = Path::new("src").join("A.java");
+        assert_eq!(Path::new(&debug.program), program);
+    }
+
+    const JAVA_MAIN: &str = "class A { public static void main(String[] a) {} }";
 
     #[cfg(unix)]
     #[test]

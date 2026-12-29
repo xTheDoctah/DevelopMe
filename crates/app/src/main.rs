@@ -1,6 +1,11 @@
 // Senza questo, su Windows si aprirebbe anche una console.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attach;
+#[cfg(test)]
+mod breakpoint_tests;
+mod breakpoints;
+mod browser;
 mod chat_view;
 mod clone_project;
 mod commands;
@@ -8,7 +13,20 @@ mod compare;
 mod completion;
 mod console;
 mod context_menu;
+mod dap;
+mod debug_actions;
+mod debug_adapter;
+mod debug_menus;
+mod debug_panel;
+mod debug_server;
+mod debug_session;
+#[cfg(test)]
+mod debug_start_tests;
+mod debug_terminal;
+#[cfg(test)]
+mod debug_tests;
 mod detect;
+mod dev_server;
 #[cfg(test)]
 mod diagnostic_tests;
 mod diff;
@@ -25,8 +43,18 @@ mod format_actions;
 mod format_tests;
 mod formatter;
 mod frame;
+mod framed;
 mod history_actions;
 mod icons;
+mod java_debug;
+mod java_eval;
+mod java_launch;
+#[cfg(all(test, unix))]
+mod java_tests;
+mod java_values;
+mod java_vm;
+mod jdwp;
+mod js_debug;
 mod language_server;
 #[cfg(test)]
 mod language_tests;
@@ -66,6 +94,7 @@ mod tests;
 mod text_prompt;
 mod theme;
 mod updater;
+mod watches;
 mod widgets;
 mod workspace;
 

@@ -10,6 +10,7 @@ use gpui::{
 use crate::{
     commands::{ChooseShell, Copy, NewTerminal, Paste, TerminalMenu},
     context_menu::MenuItem,
+    debug_terminal::Wanted,
     docks::{TERMINAL, hint},
     icons,
     palette::PaletteItem,
@@ -33,6 +34,8 @@ pub enum TerminalPanelEvent {
     Empty,
     /// Il cursore ha lasciato il terminale, dove si possono aver cambiato dei file.
     Left,
+    /// Chiusa la scheda di un programma in debug, che era ancora in esecuzione.
+    Interrupted(u64),
 }
 
 pub struct TerminalPanel {
@@ -73,6 +76,49 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         let terminal = cx.new(|cx| Terminal::new(shell, directory, cx));
+        self.insert(terminal, window, cx);
+    }
+
+    /// Una scheda con un programma in debug. Restituisce il suo numero di processo, se si
+    /// conosce.
+    pub fn add_program(
+        &mut self,
+        name: String,
+        wanted: &Wanted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<u32>, String> {
+        let mut started = Ok(None);
+        let terminal = cx.new(|cx| {
+            let (terminal, result) = Terminal::program(name.clone(), wanted, cx);
+            started = result;
+            terminal
+        });
+        let id = started.map_err(|error| error.to_string())?;
+        // Le schede delle volte precedenti non servono più.
+        let active = self.terminal().cloned();
+        self.tabs.retain(|tab| {
+            let terminal = tab.terminal.read(cx);
+            terminal.session.is_none() || terminal.is_running() || terminal.name != name
+        });
+        let position = (self.tabs.iter()).position(|tab| Some(&tab.terminal) == active.as_ref());
+        self.active = position.unwrap_or(0);
+        self.insert(terminal, window, cx);
+        Ok(id)
+    }
+
+    /// La sessione di debug è finita: i suoi programmi finiscono, le schede restano.
+    pub fn end_programs(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.terminal.update(cx, |terminal, cx| {
+                if terminal.session.is_some() && terminal.is_running() {
+                    terminal.expire(cx);
+                }
+            });
+        }
+    }
+
+    fn insert(&mut self, terminal: Entity<Terminal>, window: &mut Window, cx: &mut Context<Self>) {
         let closed = cx.subscribe_in(
             &terminal,
             window,
@@ -85,7 +131,7 @@ impl TerminalPanel {
         );
         let focus = terminal.focus_handle(cx);
         let left = cx.on_blur(&focus, window, |_, _, cx| cx.emit(TerminalPanelEvent::Left));
-        let same = |tab: &&Tab| tab.terminal.read(cx).name == shell.name;
+        let same = |tab: &&Tab| tab.terminal.read(cx).name == terminal.read(cx).name;
         let last = self.tabs.iter().filter(same).map(|tab| tab.number).max();
         self.tabs.push(Tab {
             terminal,
@@ -107,6 +153,10 @@ impl TerminalPanel {
             .terminal
             .focus_handle(cx)
             .is_focused(window);
+        let terminal = self.tabs[index].terminal.read(cx);
+        if let Some(session) = terminal.session.filter(|_| terminal.is_running()) {
+            cx.emit(TerminalPanelEvent::Interrupted(session));
+        }
         self.tabs.remove(index);
         if index < self.active || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -253,6 +303,11 @@ impl Workspace {
             }
             TerminalPanelEvent::Empty => {}
             TerminalPanelEvent::Left => self.refresh_all(window, cx),
+            TerminalPanelEvent::Interrupted(session) => {
+                if self.debugger.read(cx).is_session(*session) {
+                    self.stop_debugging(cx);
+                }
+            }
         }
     }
 

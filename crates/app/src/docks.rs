@@ -20,6 +20,7 @@ use crate::{
 
 pub const PROJECT: &str = "project";
 pub const RUN: &str = "run";
+pub const DEBUG: &str = "debug";
 pub const TERMINAL: &str = "terminal";
 const STRIPE_WIDTH: Pixels = px(40.);
 pub const STATUS_HEIGHT: Pixels = px(28.);
@@ -506,6 +507,12 @@ impl Workspace {
         };
         let content: AnyElement = match (&tool.panel, &self.tree) {
             _ if tool.id == RUN => self.console.clone().into_any_element(),
+            _ if tool.id == DEBUG => {
+                // Di lato c'è posto solo per una cosa sotto l'altra.
+                let vertical = side != DockSide::Bottom;
+                (self.debug_panel).update(cx, |panel, _| panel.vertical = vertical);
+                self.debug_panel.clone().into_any_element()
+            }
             _ if tool.id == TERMINAL => self.terminals.clone().into_any_element(),
             (Some((panel, _)), _) => panel.clone().into_any_element(),
             (None, Some((tree, _))) => tree.clone().into_any_element(),

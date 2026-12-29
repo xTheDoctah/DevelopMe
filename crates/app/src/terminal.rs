@@ -29,8 +29,11 @@ use gpui::{
     MouseUpEvent, Pixels, Point, ScrollEvent, Size, UTF16Selection, Window, div, prelude::*, px,
 };
 
+#[cfg(unix)]
+use crate::debug_terminal::{Job, Tty};
 use crate::{
     commands::{Copy, Paste, TerminalMenu},
+    debug_terminal::{VARIABLES, Wanted},
     settings::Settings,
     shell::Shell,
     terminal_element, terminal_keys as keys, theme,
@@ -93,8 +96,14 @@ pub struct Terminal {
     pub name: String,
     pub focus: FocusHandle,
     pub term: Arc<FairMutex<Term<Listener>>>,
-    /// `None` se la shell non è partita o è finita.
+    /// `None` se la shell, o il programma, non è partita o è finita.
     shell: Option<EventLoopSender>,
+    /// La sessione di debug del programma che sta qui al posto di una shell. Quando finisce la
+    /// scheda resta, per leggerla.
+    pub session: Option<u64>,
+    /// Il terminale in cui il debugger mette il programma, se lo avvia lui.
+    #[cfg(unix)]
+    tty: Option<Tty>,
     pub grid: Grid,
     /// Area disegnata l'ultima volta.
     pub bounds: Bounds<Pixels>,
@@ -102,6 +111,8 @@ pub struct Terminal {
     pub marked: Option<String>,
     /// Perché la shell non c'è.
     problem: Option<String>,
+    /// Com'è finito il programma.
+    ending: Option<String>,
     selecting: bool,
     /// Il pulsante premuto comunicato al programma, e l'ultima cella.
     reported: Option<(u8, Cell<usize>)>,
@@ -120,6 +131,41 @@ impl Drop for Terminal {
 
 impl Terminal {
     pub fn new(shell: &Shell, directory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let opened = |grid: Grid| open_shell(shell, directory, grid);
+        let (mut this, started) = Self::open(shell.name.clone(), opened, cx);
+        if let Err(error) = started {
+            this.problem = Some(format!("Impossibile avviare la shell: {error}"));
+        }
+        this
+    }
+
+    /// Un programma in debug. Il risultato contiene il numero del suo processo, se si conosce.
+    pub fn program(
+        name: String,
+        wanted: &Wanted,
+        cx: &mut Context<Self>,
+    ) -> (Self, std::io::Result<Option<u32>>) {
+        let mut id = None;
+        let opened = |grid: Grid| {
+            let (pty, started) = wanted.job.start(grid.into())?;
+            id = started;
+            Ok(pty)
+        };
+        let (mut this, started) = Self::open(name, opened, cx);
+        this.session = Some(wanted.session);
+        #[cfg(unix)]
+        let started = match &wanted.job {
+            Job::Tty(tty) => started.and(tty.try_clone().map(|tty| this.tty = Some(tty))),
+            Job::Program(_) => started,
+        };
+        (this, started.map(|()| id))
+    }
+
+    fn open(
+        name: String,
+        opened: impl FnOnce(Grid) -> std::io::Result<tty::Pty>,
+        cx: &mut Context<Self>,
+    ) -> (Self, std::io::Result<()>) {
         // La dimensione vera arriva con il primo disegno.
         let grid = Grid {
             columns: 80,
@@ -134,10 +180,10 @@ impl Terminal {
         };
         let term = Term::new(config, &grid, listener.clone());
         let term = Arc::new(FairMutex::new(term));
-        let started = start(shell, directory, grid, term.clone(), listener);
-        let (shell_input, problem) = match started {
-            Ok(input) => (Some(input), None),
-            Err(error) => (None, Some(format!("Impossibile avviare la shell: {error}"))),
+        let started = opened(grid).and_then(|pty| start(pty, term.clone(), listener));
+        let (shell, started) = match started {
+            Ok(input) => (Some(input), Ok(())),
+            Err(error) => (None, Err(error)),
         };
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -156,26 +202,56 @@ impl Terminal {
             }
         })
         .detach();
-        Self {
-            name: shell.name.clone(),
+        let this = Self {
+            name,
             focus: cx.focus_handle(),
             term,
-            shell: shell_input,
+            shell,
+            session: None,
+            #[cfg(unix)]
+            tty: None,
             grid,
             bounds: Bounds::default(),
             marked: None,
-            problem,
+            problem: None,
+            ending: None,
             selecting: false,
             reported: None,
             scrolled: 0.,
             started: Instant::now(),
+        };
+        (this, started)
+    }
+
+    /// Se la shell o il programma c'è ancora.
+    pub fn is_running(&self) -> bool {
+        self.shell.is_some()
+    }
+
+    /// Come [`Self::is_running`], ma guarda anche il programma avviato dal debugger.
+    pub fn is_busy(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(tty) = &self.tty {
+            return tty.is_used();
         }
+        self.is_running()
+    }
+
+    /// Ferma ciò che c'è e lascia leggere ciò che ha scritto.
+    pub fn end(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.ending.get_or_insert("Terminato".into());
+        cx.notify();
     }
 
     /// Chiude lo pseudoterminale: la shell e ciò che ci gira dentro ricevono SIGHUP.
     pub fn stop(&mut self) {
         if let Some(shell) = self.shell.take() {
             shell.send(Msg::Shutdown).ok();
+        }
+        #[cfg(unix)]
+        {
+            self.tty = None;
         }
     }
 
@@ -191,13 +267,17 @@ impl Terminal {
                 cx.write_to_clipboard(ClipboardItem::new_string(text))
             }
             Event::ChildExit(status) => {
-                if !status.success() && self.started.elapsed() < TOO_SOON {
+                if self.session.is_some() {
+                    self.ending = Some(format!("Terminato: {status}"));
+                } else if !status.success() && self.started.elapsed() < TOO_SOON {
                     self.problem = Some(format!("La shell è finita subito: {status}"));
                 }
             }
             Event::Exit => {
                 self.shell = None;
-                if self.problem.is_none() {
+                if self.session.is_some() {
+                    self.ending.get_or_insert("Terminato".into());
+                } else if self.problem.is_none() {
                     cx.emit(TerminalClosed);
                 }
             }
@@ -438,13 +518,7 @@ impl Terminal {
     }
 }
 
-fn start(
-    shell: &Shell,
-    directory: Option<PathBuf>,
-    grid: Grid,
-    term: Arc<FairMutex<Term<Listener>>>,
-    listener: Listener,
-) -> std::io::Result<EventLoopSender> {
+fn open_shell(shell: &Shell, directory: Option<PathBuf>, grid: Grid) -> std::io::Result<tty::Pty> {
     let program = shell.program.display().to_string();
     let (program, arguments) = match std::env::consts::OS {
         // Windows riceve una riga di comando, dove gli spazi dividono.
@@ -457,19 +531,19 @@ fn start(
         shell: Some(tty::Shell::new(program, arguments)),
         working_directory: directory.or_else(dirs::home_dir),
         drain_on_exit: true,
-        env: HashMap::from(
-            [
-                ("TERM", "xterm-256color"),
-                ("COLORTERM", "truecolor"),
-                ("TERM_PROGRAM", "Fucina"),
-            ]
-            .map(|(name, value)| (name.to_owned(), value.to_owned())),
-        ),
+        env: HashMap::from(VARIABLES.map(|(name, value)| (name.to_owned(), value.to_owned()))),
         #[cfg(windows)]
         escape_args: true,
     };
-    let pty = tty::new(&options, grid.into(), 0)?;
-    let event_loop = EventLoop::new(term, listener, pty, options.drain_on_exit, false)?;
+    tty::new(&options, grid.into(), 0)
+}
+
+fn start(
+    pty: tty::Pty,
+    term: Arc<FairMutex<Term<Listener>>>,
+    listener: Listener,
+) -> std::io::Result<EventLoopSender> {
+    let event_loop = EventLoop::new(term, listener, pty, true, false)?;
     let sender = event_loop.channel();
     event_loop.spawn();
     Ok(sender)
@@ -576,6 +650,15 @@ impl Render for Terminal {
                 .text_color(colors.error)
                 .child(problem)
         });
+        let ending = self.ending.clone().map(|ending| {
+            div()
+                .debug_selector(|| "terminal-ending".into())
+                .flex_none()
+                .px_2()
+                .py_1()
+                .text_color(colors.muted)
+                .child(ending)
+        });
         div()
             .size_full()
             .flex()
@@ -606,5 +689,6 @@ impl Render for Terminal {
                     .on_scroll(cx.listener(Self::scroll))
                     .child(terminal_element::element(cx.entity())),
             )
+            .children(ending)
     }
 }

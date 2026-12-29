@@ -10,6 +10,7 @@ use developme_core::write_file;
 use gpui::{App, Global, Pixels, px};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::breakpoints;
 use crate::docks::Layout;
 use crate::theme::{self, Theme};
 
@@ -392,6 +393,52 @@ impl Settings {
         let mut choices = choices.unwrap_or_default();
         choices.insert(root.to_owned(), trusted);
         write_json(&path, &choices)
+    }
+
+    // --- Breakpoint ---
+
+    /// Quelli di un progetto. Stanno qui e non nel progetto, che si condivide con altri.
+    pub fn breakpoints(&self, root: &Path) -> Result<breakpoints::Files, String> {
+        let projects: Option<BTreeMap<PathBuf, breakpoints::Files>> =
+            read_json(&self.directory.join("breakpoints.json"))?;
+        Ok(projects
+            .and_then(|mut projects| projects.remove(root))
+            .unwrap_or_default())
+    }
+
+    pub fn save_breakpoints(&self, root: &Path, files: &breakpoints::Files) -> Result<(), String> {
+        let path = self.directory.join("breakpoints.json");
+        // Un file che non si legge non va sovrascritto.
+        let projects: Option<BTreeMap<PathBuf, breakpoints::Files>> = read_json(&path)?;
+        let mut projects = projects.unwrap_or_default();
+        match files.is_empty() {
+            true => projects.remove(root),
+            false => projects.insert(root.to_owned(), files.clone()),
+        };
+        write_json(&path, &projects)
+    }
+
+    // --- Espressioni osservate ---
+
+    /// Quelle di un progetto, che come i breakpoint sono di chi lo usa.
+    pub fn watches(&self, root: &Path) -> Result<Vec<String>, String> {
+        let projects: Option<BTreeMap<PathBuf, Vec<String>>> =
+            read_json(&self.directory.join("watches.json"))?;
+        Ok(projects
+            .and_then(|mut projects| projects.remove(root))
+            .unwrap_or_default())
+    }
+
+    pub fn save_watches(&self, root: &Path, watches: &[String]) -> Result<(), String> {
+        let path = self.directory.join("watches.json");
+        // Un file che non si legge non va sovrascritto.
+        let projects: Option<BTreeMap<PathBuf, Vec<String>>> = read_json(&path)?;
+        let mut projects = projects.unwrap_or_default();
+        match watches.is_empty() {
+            true => projects.remove(root),
+            false => projects.insert(root.to_owned(), watches.to_vec()),
+        };
+        write_json(&path, &projects)
     }
 
     // --- Progetti recenti ---

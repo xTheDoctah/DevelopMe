@@ -1,15 +1,17 @@
 //! Vista dell'editor: traduce input e azioni in modifiche al [`Document`].
 
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{collections::HashMap, ops::Range, path::Path, rc::Rc, time::Duration};
 
 use developme_core::{Document, EditKind, Movement, Selection};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
-    FontFeatures, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    ScrollEvent, Task, UTF16Selection, Window, anchored, deferred, div, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler, FocusHandle,
+    Focusable, FontFeatures, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, ScrollEvent, Subscription, Task, UTF16Selection, Window, anchored, deferred, div, point,
+    prelude::*, px,
 };
 
 use crate::{
+    breakpoints::{Breakpoint, Breakpoints},
     commands::*,
     completion::{self, Completion, Item},
     editor_element::{EditorElement, EditorLayout},
@@ -89,6 +91,14 @@ pub struct Editor {
     pub wanted: Option<Wanted>,
     /// Da prendere per completare ciò che si è accettato.
     pub accepted: Option<Accepted>,
+    /// Quelli di tutti i file. Assente dove non si possono mettere.
+    all_breakpoints: Option<(Entity<Breakpoints>, Subscription)>,
+    /// Quelli di questo file, da disegnare.
+    pub breakpoints: Vec<Breakpoint>,
+    /// Quelli spariti con la loro riga, che tornano se la modifica si annulla.
+    lost_breakpoints: HashMap<u64, Breakpoint>,
+    /// La riga su cui è fermo il programma, da evidenziare.
+    pub execution_line: Option<usize>,
     /// Il problema sotto il mouse.
     pointed: Option<usize>,
     /// Il suo messaggio si vede.
@@ -140,6 +150,10 @@ impl Editor {
             triggers: None,
             wanted: None,
             accepted: None,
+            all_breakpoints: None,
+            breakpoints: Vec::new(),
+            lost_breakpoints: HashMap::new(),
+            execution_line: None,
             pointed: None,
             explained: false,
             explaining: None,
@@ -169,6 +183,9 @@ impl Editor {
         self.scroll_top = 0.;
         self.scroll_left = px(0.);
         self.selecting = false;
+        self.execution_line = None;
+        self.lost_breakpoints.clear();
+        self.update_breakpoints(cx);
         self.changed(window, cx);
     }
 
@@ -184,10 +201,100 @@ impl Editor {
         self.completion = None;
         self.wanted = None;
         self.move_diagnostics();
+        self.move_breakpoints(cx);
         self.stop_explaining();
         self.revision += 1;
         self.reveal_cursor = true;
         window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    // --- Breakpoint ---
+
+    /// Mostra i breakpoint del file e permette di cambiarli.
+    pub fn show_breakpoints(&mut self, all: Entity<Breakpoints>, cx: &mut Context<Self>) {
+        let changed = cx.observe(&all, |this, _, cx| this.update_breakpoints(cx));
+        self.all_breakpoints = Some((all, changed));
+        self.update_breakpoints(cx);
+    }
+
+    pub fn has_breakpoint_column(&self) -> bool {
+        self.all_breakpoints.is_some()
+    }
+
+    /// Riprende quelli del file, dopo che sono cambiati o che è cambiato il percorso.
+    pub fn update_breakpoints(&mut self, cx: &mut Context<Self>) {
+        let Some((all, _)) = &self.all_breakpoints else {
+            return;
+        };
+        let line_count = self.document.line_count();
+        let found = self.document.path().map_or(Vec::new(), |path| {
+            all.update(cx, |all, cx| {
+                all.clip(path, line_count, cx);
+                all.of(path).to_vec()
+            })
+        });
+        self.document
+            .track_lines(found.iter().map(|breakpoint| breakpoint.line));
+        if found != self.breakpoints {
+            self.breakpoints = found;
+            cx.notify();
+        }
+    }
+
+    /// Li sposta con il testo.
+    fn move_breakpoints(&mut self, cx: &mut Context<Self>) {
+        let moved = self.document.tracked_lines();
+        let restored = self.document.restored_lines();
+        if restored.is_empty() && moved.iter().all(|(from, to)| Some(*from) == *to) {
+            return;
+        }
+        for (line, id) in self.document.lost_lines() {
+            if let Some(lost) = self.breakpoints.iter().find(|found| found.line == *line) {
+                self.lost_breakpoints.insert(*id, lost.clone());
+            }
+        }
+        let back = restored.iter().filter_map(|(id, line)| {
+            let lost = self.lost_breakpoints.remove(id)?;
+            Some(Breakpoint {
+                line: *line,
+                ..lost
+            })
+        });
+        let back = back.collect();
+        if let (Some((all, _)), Some(path)) = (&self.all_breakpoints, self.document.path()) {
+            all.update(cx, |all, cx| {
+                all.follow(path, moved, cx);
+                all.restore(path, back, cx);
+            });
+        }
+        self.update_breakpoints(cx);
+    }
+
+    /// Cambia i breakpoint del file. Restituisce `false` se qui non se ne possono mettere.
+    fn edit_breakpoints(
+        &self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Breakpoints, &Path, &mut Context<Breakpoints>),
+    ) -> bool {
+        let (Some((all, _)), Some(path)) = (&self.all_breakpoints, self.document.path()) else {
+            return false;
+        };
+        all.update(cx, |all, cx| edit(all, path, cx));
+        true
+    }
+
+    fn toggle_breakpoint(&mut self, _: &ToggleBreakpoint, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.document.line_of(self.document.selection().head);
+        if !self.edit_breakpoints(cx, |all, path, cx| all.toggle(path, line, cx)) {
+            // La finestra spiega perché.
+            cx.propagate();
+        }
+    }
+
+    /// `None` quando il programma riparte o finisce.
+    pub fn set_execution_line(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
+        self.execution_line = line;
         cx.notify();
     }
 
@@ -573,6 +680,16 @@ impl Editor {
             return;
         };
         window.focus(&self.focus, cx);
+        let marked = (self.layout.as_ref())
+            .and_then(|layout| layout.breakpoint_line_at(event.position, &self.document));
+        if let Some(line) = marked
+            && self.edit_breakpoints(cx, |all, path, cx| match event.modifiers.alt {
+                true => all.toggle_enabled(path, line, cx),
+                false => all.toggle(path, line, cx),
+            })
+        {
+            return;
+        }
         self.selecting = event.click_count == 1;
         self.edit(window, cx, |document| match event.click_count {
             2 => document.select_word_at(offset),
@@ -591,6 +708,17 @@ impl Editor {
     fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
+        let marked = (self.layout.as_ref())
+            .and_then(|layout| layout.breakpoint_line_at(event.position, &self.document));
+        if let (Some(line), Some(path)) = (marked, self.document.path()) {
+            let menu = BreakpointMenu {
+                position: event.position,
+                path: path.to_owned(),
+                line,
+            };
+            window.dispatch_action(Box::new(menu), cx);
+            return;
+        }
         // Dentro la selezione il menu agisce su quella; fuori, sul punto cliccato.
         if let Some(offset) = self.offset_at(event.position)
             && !self.document.selection().range().contains(&offset)
@@ -894,6 +1022,7 @@ impl Render for Editor {
                     document.redo();
                 })
             }))
+            .on_action(cx.listener(Self::toggle_breakpoint))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste_clipboard))

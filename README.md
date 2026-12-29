@@ -87,6 +87,10 @@ Seguono la keymap di IntelliJ IDEA. Si cambiano in File → Impostazioni → Sco
 | Sposta riga | alt+shift+↑, alt+shift+↓ | uguale |
 | Nuova riga sotto | shift+Invio | uguale |
 | Formatta il file | ctrl+alt+L | cmd+alt+L |
+| Metti o togli un breakpoint | ctrl+F8 | cmd+F8 |
+| Condizione del breakpoint | ctrl+shift+F8 | cmd+shift+F8 |
+| Debug, riprendi | shift+F9, F9 | ctrl+D, cmd+alt+R |
+| Passo sopra, dentro, fuori | F8, F7, shift+F8 | uguale |
 
 ## Cerca e sostituisci
 
@@ -255,15 +259,193 @@ poi vengono copiate lì.
 | Esegui | shift+F10 | ctrl+R |
 | Scegli cosa eseguire | alt+shift+F10 | ctrl+alt+R |
 | Ferma; una seconda volta forza | ctrl+F2 | cmd+F2 |
+| Debug | shift+F9 | ctrl+D |
 | Pannello Esecuzione | alt+4 | cmd+4 |
 
-L'output non è un terminale: i programmi che chiedono input da tastiera non funzionano. Uscendo
+L'output non è un terminale: i programmi che chiedono input da tastiera non funzionano, se non con
+[Debug nel terminale](#input-da-tastiera). Uscendo
 dall'editor, i programmi avviati si fermano.
+
+## Debug
+
+Debug (shift+F9, ctrl+D su macOS), anche nel menu Esegui e accanto a Esegui nella barra in alto, avvia
+con il debugger la configurazione selezionata, dopo aver salvato i file. «Scegli cosa eseguire» elenca
+anche le altre che si possono avviare così. Un programma nativo va compilato prima. Con "File corrente"
+un file Python, JavaScript, TypeScript, o Java con un `main`, parte in debug senza una configurazione; gli
+altri linguaggi la richiedono.
+
+Fucina usa un debugger già installato e, se manca, dice come averlo. Fa eccezione js-debug, che dopo la
+tua conferma scarica da sé:
+
+| Programma | Debugger |
+|---|---|
+| Python | `debugpy`, nell'ambiente del progetto |
+| Node: JavaScript e TypeScript | [js-debug](https://github.com/microsoft/vscode-js-debug) di Microsoft, da Node 20.6 |
+| Pagine web, come Angular | js-debug, con il Chrome, Chromium o Edge installato |
+| Nativo: C, C++, Rust... | `gdb` 14 o successivo, compilato con Python, oppure `lldb-dap` |
+| Java | nessuno: basta il JDK, nella versione scelta dal progetto |
+
+js-debug è quello di Visual Studio Code: 1,3 MB da GitHub, scaricati con `curl` in `developme/js-debug`
+nella tua cartella dei dati. La versione è fissata e se ne controlla l'impronta SHA-256. Per Node vale la
+versione scelta dal progetto. I file TypeScript partono come con "File corrente", con `tsx` se è nel
+progetto o con Node 22.18 o successivo. Se invece il progetto si compila con le source map, il programma
+da indicare è quello prodotto, per esempio `dist/main.js`, e i breakpoint restano nei `.ts`.
+
+Quando il programma si ferma, l'editor apre il file ed evidenzia la riga. Il pannello Debug mostra:
+
+- lo stack, e i thread e i processi fermi se sono più d'uno: un clic va alla riga e mostra le variabili di quel punto;
+- le variabili, che si aprono con un clic. Dei contenuti molto lunghi si vedono i primi 1000 elementi;
+- il campo Valuta: Invio calcola l'espressione nel punto scelto e ne mette il valore sopra le variabili.
+  Il + accanto, o ctrl+Invio (cmd+Invio su macOS), la aggiunge alle espressioni osservate;
+- le espressioni osservate, in cima alle variabili, ricalcolate a ogni stop e quando si sceglie un altro
+  punto dello stack. Restano nel pannello finché non si tolgono, anche senza un programma in debug;
+- i breakpoint del progetto, anche senza un programma in debug;
+- l'output del programma.
+
+| Azione | Linux e Windows | macOS |
+|---|---|---|
+| Riprendi | F9 | cmd+alt+R |
+| Passo sopra | F8 | F8 |
+| Passo dentro | F7 | F7 |
+| Esci dalla funzione | shift+F8 | shift+F8 |
+| Ferma | ctrl+F2 | cmd+F2 |
+
+Dal clic destro su una variabile si modifica il suo valore, si copia o la si osserva. Il nuovo valore è
+un'espressione nel linguaggio del programma; dopo, il pannello rilegge le variabili e le espressioni
+osservate. Se il debugger non lo prevede, la voce è spenta. gdb non cambia da lì gli elementi di un array:
+si può osservare `v[1]` e modificare quello.
+
+Fucina ricorda le espressioni osservate di ogni progetto in `watches.json`, nella tua cartella di
+configurazione. Si calcolano a ogni stop: una che cambia qualcosa, come `n++`, lo cambia ogni volta.
+
+Pausa è nel menu Esegui e nel pannello. Ferma chiude subito il programma in debug, o si scollega se era
+[già avviato](#programmi-già-avviati); se intanto ne gira un altro nel pannello Esecuzione, serve
+premerlo di nuovo. C'è una sessione per volta, che finisce anche chiudendo il progetto o la finestra.
+
+Il programma si ferma anche sulle eccezioni che il debugger segue da sé, come quelle di Python e di Java
+che nessuno gestisce. Con Python e Node si seguono anche i processi figli dei programmi avviati da Fucina,
+che fanno parte della stessa sessione: hanno gli stessi breakpoint e Ferma li chiude tutti.
+
+### Configurazioni di debug
+
+Il debugger non passa dalla shell e non usa il comando della configurazione: nella finestra delle
+configurazioni, alla voce Debug, si scelgono Python, Programma nativo, Java, Node o Browser, il
+programma, relativo alla cartella della configurazione, e gli argomenti, uno per riga. In `.devme`:
+
+    "debug": {"type": "python", "program": "main.py", "arguments": ["--porta", "8000"]}
+
+`type` è `python`, `native`, `java`, `node` o `browser`. Cartella e variabili d'ambiente sono quelle della
+configurazione.
+
+Con Python si può esaminare un modulo, come con `python -m`: in `program` va il suo nome e si aggiunge
+`"module": true`.
+
+    "debug": {"type": "python", "program": "uvicorn", "arguments": ["app:app"], "module": true}
+
+### Java
+
+Il programma è un file `.java` oppure una classe principale, come `it.prova.Main`:
+
+    "debug": {"type": "java", "program": "it.prova.Main", "arguments": []}
+
+Fucina compila prima di ogni avvio:
+
+- in un progetto Maven o Gradle con il suo strumento, compreso il wrapper, che dà anche il classpath.
+  Valgono i sorgenti in `src/main`, non i test. Maven deve lasciare le classi in `target/classes`;
+- altrimenti con `javac`, in una cartella temporanea, il file e le classi che usa.
+
+Con il campo Classpath (`"classpath": ["out", "lib/*"]`, relativo alla cartella) una classe si avvia così
+com'è, già compilata da te. Senza `-g` si vedono righe, campi e `this`, ma non le variabili locali.
+
+I passi non entrano nelle classi del JDK. Un breakpoint resta nell'elenco di quelli non accettati finché la
+sua classe non viene caricata. Delle collezioni più comuni si vedono gli elementi.
+
+Valuta capisce nomi, campi, indici degli array, letterali e operatori. Non chiama metodi: le stringhe si
+confrontano con `==`, che qui guarda il contenuto. Le eccezioni raccolte da altri, come quelle nei compiti di
+un `ExecutorService` o in un thread virtuale, non fermano il programma. Si possono modificare variabili,
+campi ed elementi degli array, non quelli delle collezioni.
+
+### Pagine web
+
+Con il tipo Browser si esamina una pagina in un browser: i breakpoint si mettono nei `.ts`, prima o dopo
+aver caricato la pagina, e restano validi quando la si ricarica. I messaggi della console vanno nel
+pannello Debug. Per i progetti Angular la configurazione che avvia `ng serve` è già pronta, con la porta
+scritta in `angular.json` o nello script.
+
+    "debug": {"type": "browser", "program": "http://localhost:4200", "arguments": []}
+
+`program` è l'indirizzo, che vuoto vale `http://localhost:4200`. Se non risponde nessuno, Fucina avvia il
+comando della configurazione nel pannello Esecuzione e lo aspetta fino a tre minuti; Ferma chiude il
+browser e anche quel server. Un server che era già in esecuzione, invece, si usa e si lascia com'è.
+`arguments` sono altri argomenti per il browser: con un certificato fatto in casa serve
+`--ignore-certificate-errors`. La cartella web (`"webRoot"`) serve solo se i percorsi delle source map non
+partono dalla cartella della configurazione.
+
+Il browser è quello installato: Fucina non ne contiene e non ne scarica. Parte con un profilo temporaneo,
+senza i tuoi dati, cancellato alla fine. Se sta in una cartella insolita lo si indica con `CHROME_PATH`
+tra le variabili d'ambiente. Quelli installati come snap o flatpak non sono previsti, e nemmeno Firefox e
+Safari.
+
+### Input da tastiera
+
+L'output va nel pannello Debug, dove il programma non può leggere la tastiera. Alla voce "Input e output
+del programma" si può scegliere il terminale (`"terminal": true`): il programma parte in una scheda del
+pannello Terminale, che si apre da sola, e quando si ferma torna in vista il pannello Debug. Alla fine la
+scheda resta da leggere, fino all'avvio successivo della stessa configurazione; chiuderla mentre il
+programma gira ferma il debug. Vale per Python, per Node e, su Linux e macOS, per i programmi
+nativi.
+
+### Programmi già avviati
+
+Esegui, Collega il debugger a un processo… elenca i processi dell'utente, da cercare per numero, nome o
+comando. A quelli di Python si collega `debugpy`, che deve essere nell'ambiente del progetto, agli altri
+`gdb` o `lldb-dap`. Il programma continua a girare finché non incontra un breakpoint o premi Pausa.
+
+Un programma Python può anche aspettare a un indirizzo, su un altro computer o in un contenitore, avviato
+con `python -m debugpy --listen 5678 main.py`. Nella configurazione si sceglie Programma in ascolto e si
+scrive `computer:porta`; se i sorgenti là sono in un'altra cartella, si indicano le due corrispondenti. Il
+comando può restare vuoto. In `.devme`:
+
+    "debug": {"type": "python", "program": "server:5678", "arguments": [],
+              "attach": {"local": "src", "remote": "/app"}}
+
+`debugpy` non chiede una password e chi si collega può eseguire codice: su una rete non fidata fallo
+ascoltare solo su `localhost` e passa da un tunnel SSH.
+
+Ferma, la chiusura del progetto e quella della finestra scollegano il debugger e lasciano il programma in
+esecuzione. Se il sistema vieta il collegamento, come fanno alcune distribuzioni Linux con
+`kernel.yama.ptrace_scope`, Fucina dice perché e cosa si può fare, senza cambiare nulla.
+
+### Breakpoint
+
+Un clic a sinistra dei numeri di riga mette un breakpoint, un altro lo toglie; alt+clic lo disattiva
+senza toglierlo e ne resta il contorno. Da tastiera, ctrl+F8 (cmd+F8 su macOS) o Esegui, Metti o togli
+un breakpoint, sulla riga del cursore. Si possono cambiare anche mentre il programma gira.
+
+Dal clic destro nello stesso punto si attiva, si disattiva, si toglie o gli si dà una condizione, come
+`i == 3`: il programma si ferma solo quando è vera. Da tastiera, ctrl+shift+F8 (cmd+shift+F8 su macOS). Nel
+margine un breakpoint con condizione ha due lineette al centro.
+
+La condizione è un'espressione nel linguaggio del programma. Se è sbagliata, Fucina lo scrive nella barra di
+stato, nell'output e accanto al breakpoint nel pannello Debug: gdb lo scopre appena carica il programma, o
+quando la calcola; debugpy solo quando la calcola, e allora il programma si ferma lì. Con Java gli errori
+di sintassi si vedono subito, gli altri quando la calcola, fermandosi. In C `i = 3` è una condizione valida,
+che cambia `i`. Se un debugger non prevede le condizioni, quei breakpoint non gli
+vengono mandati e Fucina lo dice.
+
+Il pannello Debug elenca i breakpoint con la condizione e, durante una sessione, il motivo per cui il
+debugger non ne ha accettato uno. Un clic porta alla riga, il pallino attiva o disattiva, la × toglie.
+
+I breakpoint seguono la loro riga mentre scrivi, spariscono se la elimini e tornano se annulli. Chiudendo un
+file senza salvarlo tornano dov'erano nel file. Fucina li ricorda per ogni
+progetto in `breakpoints.json`, nella tua cartella di configurazione e non nel progetto. Un documento va
+prima salvato in un file.
 
 ## Terminale
 
 Il pannello Terminale (alt+F12) apre la shell del sistema nella cartella del progetto, con una scheda
-per ogni shell. Dal clic destro su un file o una cartella, "Apri nel terminale" parte da lì.
+per ogni shell, più quelle dei programmi in debug avviati qui. Dal clic destro su un file o una cartella,
+"Apri nel terminale" parte da lì.
 
 La freccia accanto alle schede, o Vista → Shell del terminale…, elenca le shell installate: su Linux
 e macOS quelle di `/etc/shells` e PowerShell, su Windows PowerShell, Prompt dei comandi, WSL e Git

@@ -1,5 +1,7 @@
 //! Pannello Esecuzione: una scheda per ogni programma avviato, con l'output in diretta.
 
+use std::time::Duration;
+
 use developme_core::Document;
 use developme_plugin_api::Process;
 use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window, div, prelude::*, px};
@@ -14,7 +16,10 @@ use crate::{
 };
 
 /// Oltre, si perde l'output più vecchio.
-const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+pub const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Quanto può metterci a chiudersi un programma che non serve più.
+const FAREWELL: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct ConsoleSpec {
@@ -39,12 +44,15 @@ struct Console {
     stopping: bool,
     restart: bool,
     success: Option<bool>,
+    /// Il numero di questo avvio.
+    run: u64,
     _reader: Option<Task<()>>,
 }
 
 pub struct ConsoleView {
     consoles: Vec<Console>,
     active: usize,
+    last_run: u64,
 }
 
 impl EventEmitter<ConsoleFinished> for ConsoleView {}
@@ -59,6 +67,7 @@ impl ConsoleView {
         Self {
             consoles: Vec::new(),
             active: 0,
+            last_run: 0,
         }
     }
 
@@ -73,6 +82,41 @@ impl ConsoleView {
         self.consoles[self.active].output.read(cx).document.text()
     }
 
+    /// L'avvio in corso nella scheda con questo titolo.
+    pub fn running(&self, title: &str) -> Option<u64> {
+        let mut consoles = self.consoles.iter();
+        let found = consoles.find(|console| console.spec.title == title)?;
+        found.running.is_some().then_some(found.run)
+    }
+
+    /// Falso quando quel programma è finito.
+    pub fn is_run(&self, run: u64) -> bool {
+        self.position(run).is_some()
+    }
+
+    fn position(&self, run: u64) -> Option<usize> {
+        let mut consoles = self.consoles.iter();
+        consoles.position(|console| console.run == run && console.running.is_some())
+    }
+
+    /// Ferma quel programma, con la forza se non finisce da sé.
+    pub fn end(&mut self, run: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.position(run) else {
+            return;
+        };
+        self.stop(index, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FAREWELL).await;
+            this.update(cx, |this, cx| {
+                if let Some(index) = this.position(run) {
+                    this.stop(index, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Riusa la scheda con lo stesso titolo. Se è ancora in corso, prima la ferma.
     pub fn run(&mut self, spec: ConsoleSpec, window: &mut Window, cx: &mut Context<Self>) {
         let existing = (self.consoles.iter()).position(|console| console.spec.title == spec.title);
@@ -84,6 +128,7 @@ impl ConsoleView {
                 stopping: false,
                 restart: false,
                 success: None,
+                run: 0,
                 _reader: None,
             });
             self.consoles.len() - 1
@@ -100,7 +145,9 @@ impl ConsoleView {
     }
 
     fn start(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_run += 1;
         let console = &mut self.consoles[index];
+        console.run = self.last_run;
         console.stopping = false;
         console.restart = false;
         console.success = None;
@@ -130,7 +177,9 @@ impl ConsoleView {
                 {
                     match event {
                         StreamEvent::Text(part) => text += &part,
-                        StreamEvent::Finished { success, summary } => {
+                        StreamEvent::Finished {
+                            success, summary, ..
+                        } => {
                             text += &format!("\n{summary}\n");
                             finished = Some(success);
                         }
@@ -215,7 +264,8 @@ impl ConsoleView {
     }
 }
 
-fn append(output: &Entity<Editor>, text: &str, window: &mut Window, cx: &mut Context<ConsoleView>) {
+/// Aggiunge in fondo a un registro, che scorre se il cursore era alla fine.
+pub fn append<T>(output: &Entity<Editor>, text: &str, window: &mut Window, cx: &mut Context<T>) {
     output.update(cx, |output, cx| {
         let end = output.document.len();
         let follow = output.document.selection().head == end;

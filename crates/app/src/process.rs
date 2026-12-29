@@ -137,7 +137,12 @@ pub fn shell(line: &str) -> (String, Vec<String>) {
 
 pub enum StreamEvent {
     Text(String),
-    Finished { success: bool, summary: String },
+    Finished {
+        success: bool,
+        /// Assente se il programma è stato interrotto.
+        code: Option<i32>,
+        summary: String,
+    },
 }
 
 /// Un processo in corso. Lasciandolo cadere, lo si ferma con tutti i suoi figli.
@@ -147,6 +152,10 @@ pub struct Running {
 }
 
 impl Running {
+    pub fn finished(&self) -> bool {
+        self.child.lock().unwrap().is_none()
+    }
+
     /// `force` non lascia al programma il tempo di chiudersi bene.
     pub fn stop(&self, force: bool) {
         let child = self.child.lock().unwrap();
@@ -172,6 +181,13 @@ impl Running {
                 ..Process::default()
             });
         }
+    }
+}
+
+impl Running {
+    /// Rinuncia a fermarlo: resta in esecuzione anche quando l'editor si chiude.
+    pub fn release(self) {
+        std::mem::forget(self);
     }
 }
 
@@ -218,12 +234,17 @@ pub fn stream(process: &Process) -> io::Result<(Running, Receiver<StreamEvent>)>
         for _ in 0..2 {
             readers.recv_timeout(Duration::from_millis(500)).ok();
         }
+        let code = status.as_ref().ok().and_then(ExitStatus::code);
         let (success, summary) = match status {
             Ok(status) => (status.success(), format!("Terminato: {status}")),
             Err(error) => (false, format!("Esito sconosciuto: {error}")),
         };
         sender
-            .send_blocking(StreamEvent::Finished { success, summary })
+            .send_blocking(StreamEvent::Finished {
+                success,
+                code,
+                summary,
+            })
             .ok();
     });
     Ok((Running { child }, receiver))
@@ -410,7 +431,7 @@ fn forward(mut output: impl Read, sender: &Sender<StreamEvent>) {
 
 /// Toglie colori e altri comandi da terminale, anche se spezzati tra due letture.
 #[derive(Default)]
-struct Cleaner {
+pub struct Cleaner {
     state: Escape,
     /// Un `\r` di cui non si sa ancora se è seguito da `\n`.
     carriage_return: bool,
@@ -429,7 +450,7 @@ enum Escape {
 }
 
 impl Cleaner {
-    fn clean(&mut self, text: &str) -> String {
+    pub fn clean(&mut self, text: &str) -> String {
         let mut clean = String::with_capacity(text.len());
         for ch in text.chars() {
             self.state = match (self.state, ch) {

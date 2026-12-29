@@ -34,7 +34,8 @@ actions!(
         DuplicateLine,
         DeleteLine,
         MoveLineUp,
-        MoveLineDown
+        MoveLineDown,
+        ToggleBreakpoint
     ]
 );
 actions!(
@@ -63,6 +64,13 @@ actions!(
         Format,
         OpenSettings,
         RunSelected,
+        DebugSelected,
+        ChooseProcess,
+        Resume,
+        StepOver,
+        StepInto,
+        StepOut,
+        Pause,
         ChooseShell,
         ChooseRun,
         StopRun,
@@ -71,7 +79,8 @@ actions!(
         ToggleAnalysis,
         FocusEditor,
         Quit,
-        CheckUpdates
+        CheckUpdates,
+        EditBreakpointCondition
     ]
 );
 
@@ -106,6 +115,21 @@ pub struct ToggleTool {
 #[action(namespace = workspace, no_json)]
 pub struct RunConfigurationNamed {
     pub name: String,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct DebugConfigurationNamed {
+    pub name: String,
+}
+
+/// Collega il debugger a un processo già avviato.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct AttachProcess {
+    pub id: u32,
+    pub name: String,
+    pub adapter: &'static str,
 }
 
 #[derive(Clone, PartialEq, Action)]
@@ -254,6 +278,55 @@ pub struct TabCommand {
     pub editor: gpui::EntityId,
 }
 
+/// Clic destro nel margine dei breakpoint. La riga parte da 0.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct BreakpointMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+    pub path: std::path::PathBuf,
+    pub line: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum BreakpointAction {
+    /// Lo mette, o lo toglie se c'è già.
+    Toggle,
+    ToggleEnabled,
+    Condition,
+    Go,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct BreakpointCommand {
+    pub action: BreakpointAction,
+    pub path: std::path::PathBuf,
+    pub line: usize,
+}
+
+/// Clic destro su una riga delle variabili nel pannello Debug.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct VariableMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+    pub row: u64,
+}
+
+/// Chiede il nuovo valore di una variabile del programma fermo.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct EditVariable {
+    pub row: u64,
+}
+
+/// Aggiunge un'espressione a quelle osservate, o la toglie.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct WatchExpression {
+    pub expression: String,
+    pub watched: bool,
+}
+
 /// La risposta dell'utente a una domanda di un plugin.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -300,7 +373,10 @@ fn builtin() -> Vec<Command> {
             group: group.into(),
             menu: None,
             default_keys: if mac { mac_keys } else { keys }.map(str::to_owned),
-            context: if group == "Modifica" { EDITOR } else { None },
+            context: match group == "Modifica" || id == "run.breakpoint" {
+                true => EDITOR,
+                false => None,
+            },
             action,
         });
     };
@@ -691,6 +767,16 @@ fn builtin() -> Vec<Command> {
         }),
     );
     add(
+        "view.debug",
+        "Pannello Debug",
+        "Vista",
+        None,
+        None,
+        Box::new(ToggleTool {
+            id: crate::docks::DEBUG.into(),
+        }),
+    );
+    add(
         "view.terminal",
         "Pannello Terminale",
         "Vista",
@@ -739,6 +825,74 @@ fn builtin() -> Vec<Command> {
         Some("ctrl-f2"),
         Some("cmd-f2"),
         Box::new(StopRun),
+    );
+    add(
+        "run.debug",
+        "Debug",
+        "Esegui",
+        Some("shift-f9"),
+        Some("ctrl-d"),
+        Box::new(DebugSelected),
+    );
+    add(
+        "run.attach",
+        "Collega il debugger a un processo…",
+        "Esegui",
+        None,
+        None,
+        Box::new(ChooseProcess),
+    );
+    add(
+        "run.resume",
+        "Riprendi",
+        "Esegui",
+        Some("f9"),
+        Some("cmd-alt-r"),
+        Box::new(Resume),
+    );
+    let (keys, mac_keys) = both("f8");
+    add(
+        "run.step-over",
+        "Passo sopra",
+        "Esegui",
+        keys,
+        mac_keys,
+        Box::new(StepOver),
+    );
+    let (keys, mac_keys) = both("f7");
+    add(
+        "run.step-into",
+        "Passo dentro",
+        "Esegui",
+        keys,
+        mac_keys,
+        Box::new(StepInto),
+    );
+    let (keys, mac_keys) = both("shift-f8");
+    add(
+        "run.step-out",
+        "Esci dalla funzione",
+        "Esegui",
+        keys,
+        mac_keys,
+        Box::new(StepOut),
+    );
+    add("run.pause", "Pausa", "Esegui", None, None, Box::new(Pause));
+    add(
+        "run.breakpoint",
+        "Metti o togli un breakpoint",
+        "Esegui",
+        Some("ctrl-f8"),
+        Some("cmd-f8"),
+        Box::new(ToggleBreakpoint),
+    );
+    add(
+        "run.breakpoint-condition",
+        "Condizione del breakpoint…",
+        "Esegui",
+        Some("ctrl-shift-f8"),
+        Some("cmd-shift-f8"),
+        Box::new(EditBreakpointCondition),
     );
     add(
         "run.edit",
@@ -1029,6 +1183,16 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "run.choose",
                 "run.stop",
                 "-",
+                "run.debug",
+                "run.attach",
+                "run.resume",
+                "run.step-over",
+                "run.step-into",
+                "run.step-out",
+                "run.pause",
+                "run.breakpoint",
+                "run.breakpoint-condition",
+                "-",
                 "run.edit",
                 "run.java",
                 "run.node",
@@ -1045,6 +1209,7 @@ pub fn menus(cx: &App) -> Vec<(String, Vec<Option<&Command>>)> {
                 "-",
                 "view.project",
                 "view.run",
+                "view.debug",
                 "view.terminal",
                 "terminal.new",
                 "terminal.shell",

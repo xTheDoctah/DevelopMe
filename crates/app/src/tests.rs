@@ -15,7 +15,7 @@ pub fn all_plugins() -> PluginHost {
     crate::plugins(&mut Settings::empty())
 }
 
-use crate::{commands::RunPluginCommand, run, theme::Theme};
+use crate::{commands::RunPluginCommand, icons, run, theme::Theme};
 
 pub fn open<'a>(
     path: Option<&Path>,
@@ -555,6 +555,101 @@ fn run_configurations_are_edited_saved_and_run(cx: &mut TestAppContext) {
     };
     wait_until(cx, |cx| output(cx).contains("Terminato"));
     assert!(output(cx).contains("\nciao mondo\n"), "{}", output(cx));
+}
+
+#[gpui::test]
+fn debug_is_configured_with_the_run_settings(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    press("run.run", cx);
+    cx.simulate_input("Prova");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("make");
+    click("run-debug-1", cx);
+    // Senza programma non si salva.
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.run_settings.is_some()));
+    assert!(run::load(project.path()).unwrap().is_empty());
+
+    cx.simulate_input("main.py");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("--nome");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("due parole");
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    let saved = run::load(project.path()).unwrap();
+    let debug = run::DebugConfiguration {
+        adapter: run::PYTHON.into(),
+        program: "main.py".into(),
+        arguments: vec!["--nome".into(), "due parole".into()],
+        ..run::DebugConfiguration::default()
+    };
+    assert_eq!(saved[0].debug, Some(debug));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.run_settings.is_none()));
+    // Ciò che serve solo a Java non compare nel file degli altri.
+    let text = fs::read_to_string(project.path().join(".devme")).unwrap();
+    assert!(!text.contains("classpath"), "{text}");
+}
+
+#[gpui::test]
+fn java_can_have_a_classpath(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let (_workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    press("run.run", cx);
+    cx.simulate_input("Prova");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("make");
+    click("run-debug-3", cx);
+    cx.simulate_input("it.prova.Main");
+    cx.simulate_keystrokes("tab tab");
+    cx.simulate_input("out");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("lib/*");
+    // Dopo l'ultimo campo si torna al primo, e viceversa.
+    cx.simulate_keystrokes("tab shift-tab secondary-enter");
+    cx.run_until_parked();
+    let saved = run::load(project.path()).unwrap();
+    let debug = run::DebugConfiguration {
+        adapter: run::JAVA.into(),
+        program: "it.prova.Main".into(),
+        arguments: Vec::new(),
+        classpath: vec!["out".into(), "lib/*".into()],
+        ..run::DebugConfiguration::default()
+    };
+    assert_eq!(saved[0].debug, Some(debug));
+}
+
+#[gpui::test]
+fn a_page_is_configured_with_the_run_settings(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    press("run.run", cx);
+    cx.simulate_input("Prova");
+    click("run-debug-5", cx);
+    assert!(cx.debug_bounds("run-terminal-0").is_none());
+    cx.simulate_input("main.py x");
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.run_settings.is_some()));
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("localhost:8080");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("web");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("--lang=it");
+    cx.simulate_keystrokes("secondary-enter");
+    cx.run_until_parked();
+    let saved = run::load(project.path()).unwrap();
+    let debug = run::DebugConfiguration {
+        adapter: run::BROWSER.into(),
+        program: "localhost:8080".into(),
+        arguments: vec!["--lang=it".into()],
+        web_root: "web".into(),
+        ..run::DebugConfiguration::default()
+    };
+    assert_eq!(saved[0].debug, Some(debug));
 }
 
 #[cfg(unix)]

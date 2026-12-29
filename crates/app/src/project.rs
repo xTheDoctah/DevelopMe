@@ -110,4 +110,36 @@ mod tests {
         fs::write(root.join(FILE), "{").unwrap();
         assert!(ProjectFile::load(root).is_err());
     }
+
+    #[test]
+    fn debug_is_written_only_when_configured() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let old = r#"{
+  "name": "prova",
+  "modules": [],
+  "configurations": [
+    {
+      "name": "Avvia",
+      "command": "make",
+      "directory": "",
+      "environment": {}
+    }
+  ]
+}
+"#;
+        fs::write(root.join(FILE), old).unwrap();
+        let mut file = ProjectFile::load(root).unwrap();
+        assert_eq!(file.configurations[0].debug, None);
+        file.save(root).unwrap();
+        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), old);
+
+        // Anche un tipo sconosciuto si legge e resta.
+        let debug = r#"{"type": "futuro", "program": "a b", "arguments": ["--x", ""]}"#;
+        file.configurations[0].debug = serde_json::from_str(debug).unwrap();
+        file.save(root).unwrap();
+        assert_eq!(ProjectFile::load(root).unwrap(), file);
+        let text = fs::read_to_string(root.join(FILE)).unwrap();
+        assert!(text.contains(r#""type": "futuro""#), "{text}");
+    }
 }

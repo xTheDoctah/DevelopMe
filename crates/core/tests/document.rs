@@ -340,3 +340,155 @@ fn changes_are_reported_in_order() {
     log.append("testo\r", 100);
     assert!(log.take_changes().is_empty());
 }
+
+/// Dove sono ora le righe seguite.
+fn tracked(document: &Document) -> Vec<Option<usize>> {
+    let lines = document.tracked_lines().iter();
+    lines.map(|(_, line)| *line).collect()
+}
+
+#[test]
+fn tracked_lines_follow_edits_and_undo() {
+    let mut document = Document::new("a\n    b\nc\nd");
+    document.track_lines([1, 3]);
+    // Un a capo prima del testo della riga la spinge giù, dopo no.
+    document.set_selection(Selection::cursor(6));
+    document.newline();
+    assert_eq!(document.text(), "a\n    \n    b\nc\nd");
+    assert_eq!(tracked(&document), [Some(2), Some(4)]);
+    document.undo();
+    assert_eq!(tracked(&document), [Some(1), Some(3)]);
+    document.newline_below();
+    assert_eq!(tracked(&document), [Some(1), Some(4)]);
+    document.undo();
+    document.replace(0..0, "x\ny\n", EditKind::Other);
+    assert_eq!(tracked(&document), [Some(3), Some(5)]);
+    document.undo();
+    document.redo();
+    document.undo();
+    // La riga sopra sparisce, poi si unisce a quella seguita.
+    document.replace(0..2, "", EditKind::Other);
+    assert_eq!(tracked(&document), [Some(0), Some(2)]);
+    document.undo();
+    document.replace(1..2, "", EditKind::Other);
+    assert_eq!(tracked(&document), [Some(0), Some(2)]);
+    document.undo();
+    assert_eq!(tracked(&document), [Some(0), Some(3)]);
+    assert_eq!(document.tracked_lines()[1].0, 3);
+}
+
+#[test]
+fn tracked_lines_move_and_disappear() {
+    let mut document = Document::new("a\nb\nc\nd");
+    document.track_lines([1, 3]);
+    document.set_selection(Selection::cursor(2));
+    document.move_lines(false);
+    assert_eq!(document.text(), "b\na\nc\nd");
+    assert_eq!(tracked(&document), [Some(0), Some(3)]);
+    document.undo();
+    document.move_lines(true);
+    assert_eq!(tracked(&document), [Some(2), Some(3)]);
+    document.undo();
+    document.duplicate();
+    assert_eq!(tracked(&document), [Some(1), Some(4)]);
+    document.undo();
+    document.set_selection(Selection::cursor(document.len()));
+    document.delete_lines();
+    assert_eq!(document.text(), "a\nb\nc");
+    assert_eq!(tracked(&document), [Some(1), None]);
+    document.set_selection(Selection::cursor(2));
+    document.delete_lines();
+    assert_eq!(document.text(), "a\nc");
+    assert_eq!(tracked(&document), [None, None]);
+}
+
+#[test]
+fn deleted_lines_come_back_with_undo() {
+    let mut document = Document::new("a\nb\nc\nd");
+    document.track_lines([2]);
+    // Un solo passo, con altre modifiche prima e dopo quella che la elimina.
+    let edits = [edit(0..0, "x\ny\n"), edit(4..6, ""), edit(7..7, "\nz")];
+    document.apply_edits(edits.into()).unwrap();
+    assert_eq!(document.text(), "x\ny\na\nb\nd\nz");
+    let [(2, id)] = document.lost_lines() else {
+        panic!("{:?}", document.lost_lines());
+    };
+    let id = *id;
+    document.track_lines([]);
+    document.undo();
+    assert_eq!(document.restored_lines(), [(id, 2)]);
+
+    // Ripetere la elimina di nuovo, se nel frattempo la si segue.
+    document.track_lines([2]);
+    document.redo();
+    let [(2, again)] = document.lost_lines() else {
+        panic!("{:?}", document.lost_lines());
+    };
+    let again = *again;
+    document.track_lines([]);
+    document.undo();
+    assert_eq!(document.restored_lines(), [(again, 2)]);
+    document.track_lines([]);
+    document.redo();
+    document.undo();
+    assert!(document.restored_lines().is_empty(), "non la seguiva più");
+
+    // Una riga che c'è solo grazie a una modifica annullata.
+    document.insert("nuova\n", EditKind::Other);
+    document.track_lines([0]);
+    document.undo();
+    let id = document.lost_lines()[0].1;
+    document.track_lines([]);
+    document.redo();
+    assert_eq!(document.restored_lines(), [(id, 0)]);
+}
+
+#[test]
+fn discarding_goes_back_to_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.txt");
+    fs::write(&path, "uno\ndue\ntre\n").unwrap();
+    let mut document = Document::open(&path).unwrap();
+    document.track_lines([1, 2]);
+    document.replace(4..8, "", EditKind::Other);
+    document.replace(0..0, "zero\n", EditKind::Other);
+    assert_eq!(tracked(&document), [None, Some(2)]);
+    document.discard_changes().unwrap();
+    assert!(!document.is_modified());
+    assert_eq!(document.text(), "uno\ndue\ntre\n");
+    assert_eq!(tracked(&document), [None, Some(2)]);
+    assert_eq!(document.restored_lines()[0].1, 1);
+
+    // Il punto salvato sta tra i passi annullati, ancora raggiungibile o no.
+    document.track_lines([2]);
+    document.replace(0..0, "zero\n", EditKind::Other);
+    document.save_to(&path).unwrap();
+    document.undo();
+    document.discard_changes().unwrap();
+    assert_eq!(document.text(), "zero\nuno\ndue\ntre\n");
+    assert_eq!(tracked(&document), [Some(3)]);
+    document.undo();
+    document.replace(0..0, "altro\nancora\n", EditKind::Other);
+    document.discard_changes().unwrap();
+    assert_eq!(document.text(), "zero\nuno\ndue\ntre\n");
+    assert_eq!(tracked(&document), [Some(3)]);
+    assert!(!document.is_modified());
+
+    // Intanto un altro programma ha cambiato il file.
+    document.replace(0..5, "", EditKind::Other);
+    fs::write(&path, "a\nb\nzero\nuno\ndue\ntre\n").unwrap();
+    document.discard_changes().unwrap();
+    assert_eq!(tracked(&document), [Some(5)]);
+}
+
+#[test]
+fn tracked_lines_survive_a_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.txt");
+    fs::write(&path, "uno\ndue\ntre\nquattro\n").unwrap();
+    let mut document = Document::open(&path).unwrap();
+    document.track_lines([0, 2, 3]);
+    fs::write(&path, "zero\nuno\n  tre\nfine\nquattro\n").unwrap();
+    assert!(document.reload().unwrap());
+    assert_eq!(tracked(&document), [Some(1), Some(2), Some(4)]);
+}

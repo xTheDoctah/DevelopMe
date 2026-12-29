@@ -46,6 +46,14 @@ impl TextPrompt {
         }
     }
 
+    /// Per ciò che non è il nome di un file.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.document.select_all();
+            cx.notify();
+        });
+    }
+
     fn confirm(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).document.text();
         cx.emit(TextPromptEvent::Confirmed(text));

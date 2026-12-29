@@ -59,7 +59,11 @@ impl Workspace {
             .into_iter()
             .map(|(title, commands)| {
                 let items = commands.into_iter();
-                let items = items.map(|command| MenuItem::command(command?, cx));
+                let items = items.map(|command| {
+                    let command = command?;
+                    let enabled = self.is_available(&command.id, cx);
+                    MenuItem::command(command, cx).map(|item| item.enabled(enabled))
+                });
                 (title, items.collect::<Vec<_>>())
             })
             .collect();

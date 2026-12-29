@@ -561,6 +561,8 @@ impl Workspace {
                         cx.notify();
                     });
                 }
+                (this.breakpoints).update(cx, |found, cx| found.renamed(&from, &to, cx));
+                this.save_breakpoints(cx);
                 if let Some((tree, _)) = &this.tree {
                     tree.update(cx, |tree, _| tree.renamed(&from, &to));
                 }
@@ -617,6 +619,8 @@ impl Workspace {
                     open.is_some_and(|open| open.starts_with(&path) && !open.exists())
                 });
                 this.remove_tabs(&gone, window, cx);
+                (this.breakpoints).update(cx, |found, cx| found.deleted(&path, cx));
+                this.save_breakpoints(cx);
                 this.refresh_all(window, cx);
             })
             .ok();
