@@ -1,4 +1,4 @@
-//! Finestra per creare un progetto: a sinistra i generatori, a destra le scelte di ognuno.
+//! Finestra per creare un progetto: a sinistra le categorie, a destra le scelte di ognuna.
 //! Qui ci sono i valori e ciò che fanno; [`crate::new_project_form`] li disegna.
 
 use std::{
@@ -16,11 +16,12 @@ use gpui::{
 use crate::{
     creation::{self, Job, Progress},
     editor::Editor,
-    generators::{self, Angular, Created, Order, Recipe},
+    generators::{self, Angular, Created, Order, Recipe, Vite},
     initializr::{self, BOOT, Dependency, JAVA, Metadata, Options},
+    java_template::{Build, DEFAULT_GROUP, JavaProject},
     sdk::{Kind, Sdks, major},
     settings::Settings,
-    templates::{TEMPLATES, Template, package_name},
+    templates::{Template, package_name},
     user_templates::{self, UserTemplate},
 };
 
@@ -73,56 +74,101 @@ pub enum NewProjectEvent {
     },
 }
 
+/// Una voce a sinistra: un linguaggio, un generatore o un modello dell'utente.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Generator {
+    Java,
+    Python,
+    JavaScript,
+    TypeScript,
+    Rust,
+    Empty,
     Spring,
     Angular,
-    Vite,
-    Bundled(&'static str),
+    React,
+    Vue,
+    Svelte,
+    FastApi,
     User(UserTemplate),
     /// Non crea un progetto: salva una cartella come modello.
     SaveTemplate,
 }
 
+const GENERATORS: [Generator; 12] = [
+    Generator::Java,
+    Generator::Python,
+    Generator::JavaScript,
+    Generator::TypeScript,
+    Generator::Rust,
+    Generator::Empty,
+    Generator::Spring,
+    Generator::Angular,
+    Generator::React,
+    Generator::Vue,
+    Generator::Svelte,
+    Generator::FastApi,
+];
+
 impl Generator {
     pub fn id(&self) -> String {
-        match self {
-            Self::Spring => "spring".into(),
-            Self::Angular => "angular-cli".into(),
-            Self::Vite => "vite".into(),
-            Self::Bundled(id) => (*id).into(),
+        let id = match self {
+            Self::Java => "java",
+            Self::Python => "python",
+            Self::JavaScript => "javascript",
+            Self::TypeScript => "typescript",
+            Self::Rust => "rust",
+            Self::Empty => "empty",
+            Self::Spring => "spring",
+            Self::Angular => "angular",
+            Self::React => "react",
+            Self::Vue => "vue",
+            Self::Svelte => "svelte",
+            Self::FastApi => "fastapi",
             Self::User(template) => {
                 let folder = template.folder.file_name().unwrap_or_default();
-                format!("user-{}", folder.to_string_lossy())
+                return format!("user-{}", folder.to_string_lossy());
             }
-            Self::SaveTemplate => "save-template".into(),
-        }
+            Self::SaveTemplate => "save-template",
+        };
+        id.into()
     }
 
     pub fn title(&self) -> String {
-        match self {
-            Self::Spring => "Spring Boot".into(),
-            Self::Angular => "Angular".into(),
-            Self::Vite => "React, Vue, Svelte".into(),
-            Self::Bundled(_) => self.template().map_or("", |template| template.title).into(),
-            Self::User(template) => template.title.clone(),
-            Self::SaveTemplate => "Salva una cartella…".into(),
-        }
+        let title = match self {
+            Self::Java => "Java",
+            Self::Python => "Python",
+            Self::JavaScript => "JavaScript",
+            Self::TypeScript => "TypeScript",
+            Self::Rust => "Rust",
+            Self::Empty => "Progetto vuoto",
+            Self::Spring => "Spring Boot",
+            Self::Angular => "Angular",
+            Self::React => "React",
+            Self::Vue => "Vue",
+            Self::Svelte => "Svelte",
+            Self::FastApi => "FastAPI",
+            Self::User(template) => &template.title,
+            Self::SaveTemplate => "Salva una cartella…",
+        };
+        title.into()
     }
 
-    pub fn template(&self) -> Option<&'static Template> {
+    /// Il titolo sotto cui sta nell'elenco.
+    pub fn group(&self) -> &'static str {
         match self {
-            Self::Bundled(id) => TEMPLATES.iter().find(|template| template.id == *id),
-            _ => None,
-        }
-    }
-
-    /// Se ha dipendenze da installare dopo la creazione, e se proporlo.
-    pub fn installs(&self) -> Option<bool> {
-        match self {
-            Self::Angular | Self::Vite => Some(true),
-            Self::Bundled(_) => self.template()?.installs,
-            _ => None,
+            Self::Java
+            | Self::Python
+            | Self::JavaScript
+            | Self::TypeScript
+            | Self::Rust
+            | Self::Empty => "Nuovo progetto",
+            Self::Spring
+            | Self::Angular
+            | Self::React
+            | Self::Vue
+            | Self::Svelte
+            | Self::FastApi => "Generatori",
+            Self::User(_) | Self::SaveTemplate => "I miei modelli",
         }
     }
 }
@@ -164,7 +210,14 @@ pub struct Switch {
 
 pub const GIT: &str = "git";
 pub const INSTALL: &str = "install";
-const SWITCHES: [(&str, bool); 5] = [
+/// Mostra i controlli che servono di rado.
+pub const ADVANCED: &str = "advanced";
+const SAMPLE: &str = "sample";
+const ESLINT: &str = "eslint";
+const SWITCHES: [(&str, bool); 8] = [
+    (SAMPLE, true),
+    (ESLINT, false),
+    (ADVANCED, false),
     ("routing", true),
     ("ssr", false),
     ("tests", true),
@@ -179,13 +232,53 @@ const STYLES: [(&str, &str); 5] = [
     ("less", "Less"),
     ("tailwind", "Tailwind"),
 ];
-const FRAMEWORKS: [(&str, &str); 4] = [
-    ("react", "React"),
-    ("vue", "Vue"),
-    ("svelte", "Svelte"),
-    ("vanilla", "Nessuno"),
-];
 const SCRIPTS: [(&str, &str); 2] = [("ts", "TypeScript"), ("js", "JavaScript")];
+const RUNNERS: [(&str, &str); 2] = [("node", "Semplice, con Node"), ("vite", "Vite")];
+const DSLS: [(&str, &str); 2] = [("groovy", "Groovy"), ("kotlin", "Kotlin")];
+
+pub const BUILD: &str = "build";
+pub const DSL: &str = "dsl";
+pub const JDK: &str = "jdk";
+/// Il valore di [`JDK`] che lascia usare quello del sistema.
+const SYSTEM: &str = "system";
+/// Proposti anche se non ci sono: al primo avvio Fucina li scarica.
+const JDKS: [u64; 4] = [25, 21, 17, 11];
+
+/// Le scelte fisse. Ogni categoria ha le proprie, così tornandoci si ritrovano.
+const CHOICES: [(&str, &[(&str, &str)]); 11] = [
+    (
+        BUILD,
+        &[
+            ("none", "Nessuno"),
+            ("maven", "Maven"),
+            ("gradle", "Gradle"),
+        ],
+    ),
+    (DSL, &DSLS),
+    (
+        "python-tool",
+        &[
+            ("pip", "pip (venv)"),
+            ("uv", "uv"),
+            ("poetry", "Poetry"),
+            ("pipenv", "Pipenv"),
+            ("pdm", "PDM"),
+            ("hatch", "Hatch"),
+            ("conda", "conda"),
+        ],
+    ),
+    ("javascript-with", &RUNNERS),
+    ("typescript-with", &RUNNERS),
+    ("crate", &[("bin", "Eseguibile"), ("lib", "Libreria")]),
+    (
+        "angular-with",
+        &[("cli", "Angular CLI"), ("minimal", "Minimo, senza rete")],
+    ),
+    ("style", &STYLES),
+    ("react-script", &SCRIPTS),
+    ("vue-script", &SCRIPTS),
+    ("svelte-script", &SCRIPTS),
+];
 
 /// Ciò che si sa del servizio di Spring.
 pub enum Service {
@@ -234,7 +327,7 @@ pub struct NewProject {
     proposed: [String; 2],
     pub choices: BTreeMap<&'static str, Choice>,
     pub switches: BTreeMap<&'static str, Switch>,
-    /// L'installazione delle dipendenze scelta per ogni generatore.
+    /// L'installazione delle dipendenze scelta per ogni tipo di progetto.
     installs: BTreeMap<String, bool>,
     pub generators: Vec<Generator>,
     pub generator: usize,
@@ -250,7 +343,7 @@ pub struct NewProject {
     pub status: Option<String>,
     pub error: Option<String>,
     prompting: bool,
-    /// Il cursore sull'elenco dei generatori.
+    /// Il cursore sull'elenco delle categorie.
     pub list: FocusHandle,
     pub list_scroll: ScrollHandle,
     pub form_scroll: ScrollHandle,
@@ -280,6 +373,7 @@ impl NewProject {
         let fields: [_; FIELDS] = std::array::from_fn(|field| {
             let text = match field {
                 PLACE => default_place(near),
+                GROUP => DEFAULT_GROUP.into(),
                 _ => String::new(),
             };
             cx.new(|cx| Editor::field(&text, cx))
@@ -308,12 +402,7 @@ impl NewProject {
             tools,
             fields,
             proposed: Default::default(),
-            choices: [
-                ("style", choice(&STYLES, cx)),
-                ("framework", choice(&FRAMEWORKS, cx)),
-                ("script", choice(&SCRIPTS, cx)),
-            ]
-            .into(),
+            choices: CHOICES.map(|(id, values)| (id, choice(values, cx))).into(),
             switches: switches.into(),
             installs: BTreeMap::new(),
             generators: Vec::new(),
@@ -333,7 +422,11 @@ impl NewProject {
             rows_scroll: UniformListScrollHandle::new(),
             _fields_changed: changed,
         };
-        this.list_generators(&Generator::Bundled(TEMPLATES[0].id));
+        if let Some(dsl) = this.choices.get_mut(DSL) {
+            dsl.selected = 1;
+        }
+        this.list_jdks(cx);
+        this.list_generators(&GENERATORS[0]);
         this
     }
 
@@ -356,14 +449,39 @@ impl NewProject {
     /// Rilegge i modelli dell'utente e sceglie `selected`, se c'è ancora.
     fn list_generators(&mut self, selected: &Generator) {
         let user = user_templates::list(&self.tools.templates);
-        self.generators = [Generator::Spring, Generator::Angular, Generator::Vite]
+        self.generators = GENERATORS
             .into_iter()
-            .chain(TEMPLATES.iter().map(|one| Generator::Bundled(one.id)))
             .chain(user.into_iter().map(Generator::User))
             .chain([Generator::SaveTemplate])
             .collect();
         let position = self.generators.iter().position(|one| one == selected);
         self.generator = position.unwrap_or(0);
+    }
+
+    /// Legge i JDK installati e li propone, dal più recente.
+    pub fn list_jdks(&mut self, cx: &App) {
+        let installed = self.tools.sdks.installed(Kind::Java);
+        self.jdks = (installed.iter())
+            .filter_map(|jdk| major(&jdk.version))
+            .collect();
+        let mut all: Vec<_> = self.jdks.iter().copied().chain(JDKS).collect();
+        all.sort_by_key(|jdk| std::cmp::Reverse(*jdk));
+        all.dedup();
+        let named = all.into_iter().map(|jdk| {
+            let name = match self.jdks.contains(&jdk) {
+                true => jdk.to_string(),
+                false => format!("{jdk}, da scaricare"),
+            };
+            (jdk.to_string(), name)
+        });
+        let system = (SYSTEM.to_owned(), "Quello del sistema".to_owned());
+        let values = [system].into_iter().chain(named).collect();
+        let choice = Choice {
+            values,
+            selected: 0,
+            focus: cx.focus_handle(),
+        };
+        self.choices.insert(JDK, choice);
     }
 
     pub fn current(&self) -> &Generator {
@@ -376,24 +494,86 @@ impl NewProject {
         self.status = None;
         self.list_scroll.scroll_to_item(index);
         self.form_scroll.scroll_to_item(0);
-        let default = self.current().installs().unwrap_or(false);
-        let wanted = self.installs.get(&self.current().id()).copied();
-        if let Some(install) = self.switches.get_mut(INSTALL) {
-            install.on = wanted.unwrap_or(default);
-        }
+        self.update_install();
         if *self.current() == Generator::Spring && matches!(self.service, Service::Unknown) {
             self.load_service(cx);
         }
         cx.notify();
     }
 
-    /// I controlli del generatore scelto, dall'alto in basso.
+    /// Il modello incluso che corrisponde alle scelte, se è uno di quelli.
+    pub fn template(&self) -> Option<&'static Template> {
+        let id = match self.current() {
+            Generator::Empty => "empty",
+            Generator::Python => &format!("python-{}", self.value("python-tool")),
+            Generator::FastApi => "python-fastapi",
+            Generator::JavaScript if self.value("javascript-with") == "node" => "javascript",
+            Generator::TypeScript if self.value("typescript-with") == "node" => "typescript",
+            Generator::Rust if self.value("crate") == "lib" => "rust-lib",
+            Generator::Rust => "rust",
+            Generator::Angular if self.value("angular-with") == "minimal" => "angular",
+            _ => return None,
+        };
+        Template::find(id)
+    }
+
+    /// Se il progetto lo crea un programma di npm.
+    fn uses_npx(&self) -> bool {
+        match self.current() {
+            Generator::Angular | Generator::JavaScript | Generator::TypeScript => {
+                self.template().is_none()
+            }
+            Generator::React | Generator::Vue | Generator::Svelte => true,
+            _ => false,
+        }
+    }
+
+    /// Se ha dipendenze da installare dopo la creazione, e se proporlo.
+    pub fn installs(&self) -> Option<bool> {
+        match self.template() {
+            Some(template) => template.installs,
+            None => self.uses_npx().then_some(true),
+        }
+    }
+
+    /// Distingue i tipi di progetto che installano dipendenze diverse.
+    fn variant(&self) -> String {
+        let template = self.template().map_or("", |template| template.id);
+        format!("{} {template}", self.current().id())
+    }
+
+    fn update_install(&mut self) {
+        let wanted = self.installs.get(&self.variant()).copied();
+        let on = wanted.or(self.installs()).unwrap_or(false);
+        if let Some(install) = self.switches.get_mut(INSTALL) {
+            install.on = on;
+        }
+    }
+
+    /// I controlli della categoria scelta, dall'alto in basso.
     pub fn items(&self) -> Vec<Item> {
-        let mut items = vec![Item::Field(NAME), Item::Field(PLACE)];
+        let mut items = vec![Item::Field(NAME), Item::Field(PLACE), Item::Switch(GIT)];
         match self.current() {
             Generator::SaveTemplate => {
                 return [SOURCE, TITLE, REPLACE].map(Item::Field).to_vec();
             }
+            Generator::Java => {
+                items.push(Item::Choice(BUILD));
+                if self.value(BUILD) == "gradle" {
+                    items.push(Item::Choice(DSL));
+                }
+                items.extend([Item::Choice(JDK), Item::Switch(SAMPLE)]);
+                if self.value(BUILD) != "none" {
+                    items.push(Item::Switch(ADVANCED));
+                    if self.is_on(ADVANCED) {
+                        items.extend([GROUP, ARTIFACT].map(Item::Field));
+                    }
+                }
+            }
+            Generator::Python => items.push(Item::Choice("python-tool")),
+            Generator::JavaScript => items.push(Item::Choice("javascript-with")),
+            Generator::TypeScript => items.push(Item::Choice("typescript-with")),
+            Generator::Rust => items.push(Item::Choice("crate")),
             Generator::Spring => {
                 if let Service::Ready(found) = &self.service {
                     items.extend([GROUP, ARTIFACT, PACKAGE].map(Item::Field));
@@ -402,16 +582,22 @@ impl NewProject {
                 }
             }
             Generator::Angular => {
-                items.push(Item::Choice("style"));
-                items.extend(["routing", "ssr", "tests"].map(Item::Switch));
+                items.push(Item::Choice("angular-with"));
+                if self.uses_npx() {
+                    items.push(Item::Choice("style"));
+                    items.extend(["routing", "ssr", "tests"].map(Item::Switch));
+                }
             }
-            Generator::Vite => items.extend(["framework", "script"].map(Item::Choice)),
-            Generator::Bundled(_) | Generator::User(_) => {}
+            Generator::React => {
+                items.extend([Item::Choice("react-script"), Item::Switch(ESLINT)]);
+            }
+            Generator::Vue => items.push(Item::Choice("vue-script")),
+            Generator::Svelte => items.push(Item::Choice("svelte-script")),
+            Generator::Empty | Generator::FastApi | Generator::User(_) => {}
         }
-        if self.current().installs().is_some() {
+        if self.installs().is_some() {
             items.push(Item::Switch(INSTALL));
         }
-        items.push(Item::Switch(GIT));
         items
     }
 
@@ -427,22 +613,23 @@ impl NewProject {
         if let Some(choice) = self.choices.get_mut(id) {
             choice.selected = index;
         }
+        self.update_install();
         self.error = None;
         cx.notify();
     }
 
     pub fn toggle(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        let generator = self.current().id();
+        let variant = self.variant();
         if let Some(switch) = self.switches.get_mut(id) {
             switch.on = !switch.on;
             if id == INSTALL {
-                self.installs.insert(generator, switch.on);
+                self.installs.insert(variant, switch.on);
             }
         }
         cx.notify();
     }
 
-    fn is_on(&self, id: &str) -> bool {
+    pub fn is_on(&self, id: &str) -> bool {
         self.switches[id].on
     }
 
@@ -489,13 +676,8 @@ impl NewProject {
     // --- Spring ---
 
     pub fn load_service(&mut self, cx: &mut Context<Self>) {
-        let (site, sdks) = (self.tools.site.clone(), self.tools.sdks.clone());
-        let (job, events) = creation::spawn(move |control| {
-            let found = initializr::metadata(control, &site)?;
-            let installed = sdks.installed(Kind::Java);
-            let jdks = installed.iter().filter_map(|jdk| major(&jdk.version));
-            Ok((found, jdks.collect::<Vec<_>>()))
-        });
+        let site = self.tools.site.clone();
+        let (job, events) = creation::spawn(move |control| initializr::metadata(control, &site));
         // La finestra serve a scrivere il gruppo proposto.
         let reading = cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -509,7 +691,7 @@ impl NewProject {
                         _reading.detach();
                     }
                     match result {
-                        Ok((found, jdks)) => this.service_ready(found, jdks, cx),
+                        Ok(found) => this.service_ready(found, cx),
                         Err(error) => this.service = Service::Failed(error),
                     }
                     cx.notify();
@@ -525,7 +707,7 @@ impl NewProject {
         cx.notify();
     }
 
-    fn service_ready(&mut self, found: Metadata, jdks: Vec<u64>, cx: &mut Context<Self>) {
+    fn service_ready(&mut self, found: Metadata, cx: &mut Context<Self>) {
         for Options {
             id,
             values,
@@ -536,7 +718,7 @@ impl NewProject {
             if *id == JAVA {
                 let has = |index: usize| {
                     let version = values.get(index).and_then(|(id, _)| major(id));
-                    version.is_some_and(|version| jdks.contains(&version))
+                    version.is_some_and(|version| self.jdks.contains(&version))
                 };
                 // Meglio una versione che si può già usare.
                 if !has(selected) {
@@ -552,7 +734,6 @@ impl NewProject {
             };
             self.choices.insert(id, choice);
         }
-        self.jdks = jdks;
         if self.text(GROUP, cx).is_empty() {
             // Il cursore non c'è ancora stato: il campo si può sostituire.
             let group = found.group.clone();
@@ -684,10 +865,13 @@ impl NewProject {
         Ok(absolute_place(&self.text(PLACE, cx))?.join(name))
     }
 
-    /// Gli argomenti di `npx`, per i generatori che lo usano.
+    /// Gli argomenti di `npx`, per i progetti che lo usano.
     pub fn npx(&self, cx: &App) -> Option<Vec<String>> {
+        if !self.uses_npx() {
+            return None;
+        }
         let name = self.text(NAME, cx);
-        match self.current() {
+        let (framework, typescript) = match self.current() {
             Generator::Angular => {
                 let options = Angular {
                     style: self.value("style").into(),
@@ -695,26 +879,67 @@ impl NewProject {
                     ssr: self.is_on("ssr"),
                     tests: self.is_on("tests"),
                 };
-                Some(generators::angular(&name, &options))
+                return Some(generators::angular(&name, &options));
             }
-            Generator::Vite => {
-                let typescript = self.value("script") == "ts";
-                Some(generators::vite(&name, self.value("framework"), typescript))
-            }
-            _ => None,
+            Generator::React => ("react", self.value("react-script") == "ts"),
+            Generator::Vue => ("vue", self.value("vue-script") == "ts"),
+            Generator::Svelte => ("svelte", self.value("svelte-script") == "ts"),
+            other => ("vanilla", *other == Generator::TypeScript),
+        };
+        let options = Vite {
+            framework,
+            typescript,
+            eslint: framework == "react" && self.is_on(ESLINT),
+        };
+        Some(generators::vite(&name, &options))
+    }
+
+    pub fn build(&self) -> Build {
+        match self.value(BUILD) {
+            "maven" => Build::Maven,
+            "gradle" => Build::Gradle {
+                kotlin: self.value(DSL) == "kotlin",
+            },
+            _ => Build::None,
         }
     }
 
-    fn order(&self, cx: &App) -> Result<Order, String> {
+    fn java(&mut self, cx: &App) -> Result<Recipe, String> {
+        let project = JavaProject {
+            build: self.build(),
+            group: self.text(GROUP, cx),
+            artifact: self.text(ARTIFACT, cx),
+            jdk: major(self.value(JDK)),
+            sample: self.is_on(SAMPLE),
+        };
+        match project.package() {
+            Some(package) => {
+                let checked = initializr::check_names(&project.group, &project.artifact, &package);
+                if let (Err(_), Some(advanced)) = (&checked, self.switches.get_mut(ADVANCED)) {
+                    // L'errore riguarda campi che possono essere nascosti.
+                    advanced.on = true;
+                }
+                checked?;
+            }
+            None if project.jdk.is_some_and(|jdk| jdk < 11) => {
+                return Err("Senza un sistema di build serve Java 11 o successivo".into());
+            }
+            None => {}
+        }
+        Ok(Recipe::Java(project))
+    }
+
+    fn order(&mut self, cx: &App) -> Result<Order, String> {
         let root = self.root(cx)?;
         creation::check_free(&root)?;
         let recipe = match self.current() {
+            Generator::Java => self.java(cx)?,
             Generator::Spring => self.spring(cx)?,
             Generator::User(template) => Recipe::User(template.clone()),
-            other => match (other.template(), self.npx(cx)) {
+            _ => match (self.template(), self.npx(cx)) {
                 (Some(template), _) => Recipe::Bundled(template),
                 (None, Some(arguments)) => Recipe::Npx(arguments),
-                (None, None) => return Err("Scegli un generatore".into()),
+                (None, None) => return Err("Scegli da cosa partire".into()),
             },
         };
         Ok(Order {
@@ -746,7 +971,7 @@ impl NewProject {
             }
         };
         let root = order.root.clone();
-        let install = self.current().installs().is_some() && self.is_on(INSTALL);
+        let install = self.installs().is_some() && self.is_on(INSTALL);
         let work = move |control: &creation::Control| generators::make(control, &order);
         self.start(work, cx, move |_, created, cx| {
             let Created { main, warning } = created;
@@ -866,7 +1091,7 @@ impl NewProject {
                     return;
                 }
                 let removed = template.remove();
-                this.list_generators(&Generator::Bundled(TEMPLATES[0].id));
+                this.list_generators(&GENERATORS[0]);
                 this.choose_generator(this.generator, cx);
                 this.error = removed
                     .err()
@@ -921,7 +1146,7 @@ impl NewProject {
 
     pub fn move_focus(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.items();
-        // Dopo l'ultimo controllo viene l'elenco dei generatori.
+        // Dopo l'ultimo controllo viene l'elenco delle categorie.
         let count = items.len() + 1;
         let focused = |item: &Item| self.focus_of(*item, cx).is_focused(window);
         let current = items.iter().position(focused);
@@ -998,6 +1223,7 @@ impl NewProject {
         match (key, focused) {
             ("escape", _) => self.cancel(cx),
             ("tab", _) => self.move_focus(event.keystroke.modifiers.shift, window, cx),
+            ("enter", Some(Item::Switch(ADVANCED))) => self.toggle(ADVANCED, cx),
             ("enter", _) => self.confirm(cx),
             ("space", Some(Item::Switch(id))) => self.toggle(id, cx),
             (_, Some(Item::Choice(id))) if step != 0 => {

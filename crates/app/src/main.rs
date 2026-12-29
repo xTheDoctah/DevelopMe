@@ -54,6 +54,7 @@ mod initializr;
 mod java_debug;
 mod java_eval;
 mod java_launch;
+mod java_template;
 #[cfg(all(test, unix))]
 mod java_tests;
 mod java_values;

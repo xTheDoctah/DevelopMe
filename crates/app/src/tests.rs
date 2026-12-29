@@ -1445,6 +1445,7 @@ fn projects_are_created_and_recognized(cx: &mut TestAppContext) {
     click("item-file.new-project", cx);
     cx.simulate_input("nuovo");
     click("template-javascript", cx);
+    cx.run_until_parked();
     click("project-create", cx);
     let new = folder.path().join("nuovo");
     wait_until(cx, |cx| {

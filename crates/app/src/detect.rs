@@ -317,10 +317,20 @@ fn wrapper(folder: &Path, script: &str, windows: &str, installed: &str) -> Strin
 }
 
 fn cargo(folder: &Path) -> Vec<String> {
-    match folder.join("Cargo.toml").is_file() {
-        true => vec!["cargo run".into(), "cargo test".into()],
-        false => Vec::new(),
+    let manifest = folder.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Vec::new();
     }
+    let mut found = vec!["cargo run".into(), "cargo test".into()];
+    let is_library = folder.join("src/lib.rs").is_file() && !folder.join("src/main.rs").is_file();
+    // Un eseguibile può stare in `src/bin`, altrove, o in un altro pacchetto del workspace.
+    if is_library && !folder.join("src/bin").is_dir() {
+        let manifest = read(manifest);
+        if !manifest.contains("[[bin]]") && !manifest.contains("[workspace") {
+            found.remove(0);
+        }
+    }
+    found
 }
 
 // --- Java ---

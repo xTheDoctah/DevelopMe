@@ -18,6 +18,7 @@ use crate::{
     clone_project::find_program,
     creation::{self, Control, lines},
     debuggable, initializr,
+    java_template::JavaProject,
     project::ProjectFile,
     sdk::{Kind, Sdks, major},
     templates::{Template, package_name},
@@ -39,6 +40,7 @@ pub struct Angular {
 
 pub enum Recipe {
     Bundled(&'static Template),
+    Java(JavaProject),
     Spring {
         site: String,
         /// Quelli da mandare, già controllati.
@@ -94,17 +96,36 @@ pub fn angular(name: &str, options: &Angular) -> Vec<String> {
     ]
 }
 
+/// Le scelte di un progetto di Vite.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vite {
+    /// Il nome del suo modello, senza il linguaggio: `react`, o `vanilla` se non c'è.
+    pub framework: &'static str,
+    pub typescript: bool,
+    /// Solo per React: ESLint invece di Oxlint.
+    pub eslint: bool,
+}
+
 /// Gli argomenti di `npx` per un progetto di Vite.
-pub fn vite(name: &str, framework: &str, typescript: bool) -> Vec<String> {
-    let suffix = if typescript { "-ts" } else { "" };
-    vec![
+pub fn vite(name: &str, options: &Vite) -> Vec<String> {
+    let Vite {
+        framework,
+        typescript,
+        eslint,
+    } = options;
+    let suffix = if *typescript { "-ts" } else { "" };
+    let mut arguments: Vec<String> = vec![
         "--yes".into(),
         "create-vite@latest".into(),
         package_name(name),
         "--template".into(),
         format!("{framework}{suffix}"),
         "--no-interactive".into(),
-    ]
+    ];
+    if *eslint {
+        arguments.push("--eslint".into());
+    }
+    arguments
 }
 
 pub fn make(control: &Control, order: &Order) -> Result<Created, String> {
@@ -131,6 +152,10 @@ fn fill(control: &Control, order: &Order, work: &Path) -> Result<PathBuf, String
         Recipe::Bundled(template) => {
             std::fs::create_dir(&ready).map_err(explain)?;
             template.write(&ready, name).map_err(explain)?;
+        }
+        Recipe::Java(project) => {
+            std::fs::create_dir(&ready).map_err(explain)?;
+            project.write(&ready).map_err(explain)?;
         }
         Recipe::User(template) => template.write(control, &ready, name)?,
         Recipe::Spring { site, parameters } => {
@@ -176,7 +201,7 @@ fn npx(control: &Control, order: &Order, arguments: &[String], work: &Path) -> R
     let program = program.filter(|_| find_program("node", &folders).is_some());
     let program = program.ok_or(
         "serve Node, che non è installato: si scarica da nodejs.org, oppure con nvm. Senza Node e \
-         senza rete puoi usare «Angular, senza rete» o gli altri modelli inclusi",
+         senza rete puoi creare Angular scegliendo «Minimo, senza rete», o gli altri linguaggi",
     )?;
     let path = env::join_paths(&folders).map_err(|error| error.to_string())?;
     let process = Process {
@@ -229,6 +254,7 @@ fn main_file(recipe: &Recipe, ready: &Path) -> Option<PathBuf> {
     ];
     let found = match recipe {
         Recipe::Bundled(template) => Some(ready.join(template.main)),
+        Recipe::Java(project) => project.main().map(|main| ready.join(main)),
         Recipe::Spring { .. } => debuggable::spring_main(ready).map(|(path, _)| path),
         Recipe::Npx(_) => (NODE.iter().map(|name| ready.join(name))).find(|path| path.is_file()),
         Recipe::User(_) => Some(ready.join("README.md")),
@@ -241,6 +267,9 @@ fn describe(order: &Order, ready: &Path) -> Result<(), String> {
     let mut file = ProjectFile::load(ready)?;
     file.name = order.name.clone();
     file.detect(ready);
+    if let Recipe::Java(JavaProject { jdk: Some(jdk), .. }) = &order.recipe {
+        file.java = Some(jdk.to_string());
+    }
     if let Recipe::Spring { parameters, .. } = &order.recipe {
         let value = |wanted: &str| {
             let found = parameters.iter().find(|(name, _)| *name == wanted);
@@ -314,9 +343,14 @@ mod tests {
         ] {
             assert!(line.contains(wanted), "{line}");
         }
+        let react = Vite {
+            framework: "react",
+            typescript: true,
+            eslint: true,
+        };
         assert_eq!(
-            command_line(&vite("a", "react", true)),
-            "npx --yes create-vite@latest a --template react-ts --no-interactive"
+            command_line(&vite("a", &react)),
+            "npx --yes create-vite@latest a --template react-ts --no-interactive --eslint"
         );
     }
 
@@ -345,7 +379,7 @@ mod tests {
         let mut sdks = Sdks::system();
         sdks.nvm = folder.path().join("nvm");
         let order = Order {
-            recipe: Recipe::Npx(vite("a", "vue", false)),
+            recipe: Recipe::Npx(vec!["--yes".into(), "x".into()]),
             name: "a".into(),
             root: folder.path().join("a"),
             git: false,

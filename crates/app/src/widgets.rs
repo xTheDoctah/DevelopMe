@@ -93,6 +93,41 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool, colors: Colors) -> Stat
         })
 }
 
+/// Una scelta tra poche alternative tutte in vista: quella attiva ha il pallino pieno.
+pub fn radio(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    colors: Colors,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(24.))
+        .cursor_pointer()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(16.))
+                .rounded_full()
+                .border_1()
+                .border_color(if selected {
+                    colors.accent
+                } else {
+                    colors.muted
+                })
+                .when(selected, |circle| {
+                    circle.child(div().size(px(8.)).rounded_full().bg(colors.accent))
+                }),
+        )
+        .child(label.into())
+}
+
 /// Il riquadro di un campo di testo, con il bordo acceso quando ha il cursore.
 /// L'altezza la decide chi lo usa.
 pub fn field(editor: &Entity<Editor>, colors: Colors, window: &Window, cx: &App) -> Div {

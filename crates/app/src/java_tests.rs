@@ -67,9 +67,12 @@ impl Project {
     }
 }
 
-/// Avvia `configuration` e controlla che si fermi alla riga di `source` che contiene `mark`.
+/// Avvia `configuration` e controlla che si fermi alla riga di `source` che contiene `mark`. Maven e
+/// Gradle si cercano anche nelle cartelle di `FUCINA_MAVEN` e `FUCINA_GRADLE`.
 pub fn stops_at(root: &Path, configuration: &RunConfiguration, source: &Path, mark: &str) {
-    let mut session = Session::start(root, configuration, &[]);
+    let tools = ["FUCINA_MAVEN", "FUCINA_GRADLE"].map(std::env::var_os);
+    let tools: Vec<PathBuf> = tools.into_iter().flatten().map(PathBuf::from).collect();
+    let mut session = Session::start(root, configuration, &tools);
     let line = line_of(&fs::read_to_string(source).unwrap(), mark);
     session.breakpoints(source, &[(line, "")]);
     session.go();

@@ -6,7 +6,6 @@ use developme_core::write_file;
 
 pub struct Template {
     pub id: &'static str,
-    pub title: &'static str,
     pub detail: &'static str,
     /// Il file da aprire dopo la creazione.
     pub main: &'static str,
@@ -16,14 +15,6 @@ pub struct Template {
     pub installs: Option<bool>,
 }
 
-const JAVA_MAIN: &str = r#"package com.example;
-
-public class Main {
-    public static void main(String[] args) {
-        System.out.println("Ciao!");
-    }
-}
-"#;
 const PYTHON_MAIN: &str = r#"def main():
     print("Ciao!")
 
@@ -31,109 +22,25 @@ const PYTHON_MAIN: &str = r#"def main():
 if __name__ == "__main__":
     main()
 "#;
+const CARGO: &str = r#"[package]
+name = "NOME"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+"#;
 const PYTHON_IGNORE: &str = ".venv/\n__pycache__/\n";
 
-pub const TEMPLATES: [Template; 16] = [
+pub const TEMPLATES: [Template; 14] = [
     Template {
         id: "empty",
-        title: "Vuoto",
         detail: "Solo la cartella",
         main: "",
         files: &[],
         installs: None,
     },
     Template {
-        id: "java",
-        title: "Java",
-        detail: "Serve Java. Con più classi, Java 22 o successivo",
-        main: "src/Main.java",
-        files: &[
-            (
-                "src/Main.java",
-                r#"public class Main {
-    public static void main(String[] args) {
-        System.out.println("Ciao!");
-    }
-}
-"#,
-            ),
-            (".gitignore", "out/\n*.class\n"),
-        ],
-        installs: None,
-    },
-    Template {
-        id: "java-maven",
-        title: "Java, Maven",
-        detail: "Servono Java 17 e Maven",
-        main: "src/main/java/com/example/Main.java",
-        files: &[
-            (
-                "pom.xml",
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <modelVersion>4.0.0</modelVersion>
-
-    <groupId>com.example</groupId>
-    <artifactId>NOME</artifactId>
-    <version>0.1.0</version>
-
-    <properties>
-        <maven.compiler.release>17</maven.compiler.release>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    </properties>
-
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.codehaus.mojo</groupId>
-                <artifactId>exec-maven-plugin</artifactId>
-                <version>3.5.0</version>
-                <configuration>
-                    <mainClass>com.example.Main</mainClass>
-                </configuration>
-            </plugin>
-        </plugins>
-    </build>
-</project>
-"#,
-            ),
-            ("src/main/java/com/example/Main.java", JAVA_MAIN),
-            (".gitignore", "target/\n"),
-        ],
-        installs: None,
-    },
-    Template {
-        id: "java-gradle",
-        title: "Java, Gradle",
-        detail: "Servono Java e Gradle",
-        main: "src/main/java/com/example/Main.java",
-        files: &[
-            ("settings.gradle.kts", "rootProject.name = \"NOME\"\n"),
-            (
-                "build.gradle.kts",
-                r#"plugins {
-    application
-}
-
-repositories {
-    mavenCentral()
-}
-
-application {
-    mainClass = "com.example.Main"
-}
-"#,
-            ),
-            ("src/main/java/com/example/Main.java", JAVA_MAIN),
-            (".gitignore", ".gradle/\nbuild/\n"),
-        ],
-        installs: None,
-    },
-    Template {
         id: "javascript",
-        title: "JavaScript, Node",
         detail: "Serve Node",
         main: "index.js",
         files: &[
@@ -157,7 +64,6 @@ application {
     },
     Template {
         id: "typescript",
-        title: "TypeScript, Node",
         detail: "Serve Node 22.18 o successivo",
         main: "src/index.ts",
         files: &[
@@ -202,7 +108,6 @@ application {
     },
     Template {
         id: "angular",
-        title: "Angular, senza rete",
         detail: "Un'app minima di Angular 22, creata senza Angular CLI. Serve Node 22.22, 24.15 o \
                  26. Prima di avviarla vanno installate le dipendenze",
         main: "src/app/app.ts",
@@ -245,7 +150,6 @@ application {
     },
     Template {
         id: "python-pip",
-        title: "Python, pip",
         detail: "Le dipendenze vanno in .venv",
         main: "main.py",
         files: &[
@@ -257,7 +161,6 @@ application {
     },
     Template {
         id: "python-fastapi",
-        title: "Python, FastAPI",
         detail: "Un servizio web su http://127.0.0.1:8000. Serve Python; le dipendenze vanno in .venv",
         main: "main.py",
         files: &[
@@ -285,7 +188,6 @@ if __name__ == "__main__":
     },
     Template {
         id: "python-uv",
-        title: "Python, uv",
         detail: "Serve uv",
         main: "main.py",
         files: &[
@@ -308,7 +210,6 @@ package = false
     },
     Template {
         id: "python-poetry",
-        title: "Python, Poetry",
         detail: "Serve Poetry 2",
         main: "main.py",
         files: &[
@@ -331,7 +232,6 @@ package-mode = false
     },
     Template {
         id: "python-pipenv",
-        title: "Python, Pipenv",
         detail: "Serve Pipenv",
         main: "main.py",
         files: &[
@@ -354,7 +254,6 @@ name = "pypi"
     },
     Template {
         id: "python-pdm",
-        title: "Python, PDM",
         detail: "Serve PDM",
         main: "main.py",
         files: &[
@@ -377,7 +276,6 @@ distribution = false
     },
     Template {
         id: "python-hatch",
-        title: "Python, Hatch",
         detail: "Serve Hatch",
         main: "main.py",
         files: &[
@@ -400,7 +298,6 @@ skip-install = true
     },
     Template {
         id: "python-conda",
-        title: "Python, conda",
         detail: "Serve conda. Prima di avviarlo crea l'ambiente con \"conda env update\"",
         main: "main.py",
         files: &[
@@ -421,21 +318,38 @@ dependencies:
     },
     Template {
         id: "rust",
-        title: "Rust, Cargo",
         detail: "Serve Rust",
         main: "src/main.rs",
         files: &[
+            ("Cargo.toml", CARGO),
+            ("src/main.rs", "fn main() {\n    println!(\"Ciao!\");\n}\n"),
+            (".gitignore", "/target\n"),
+        ],
+        installs: None,
+    },
+    Template {
+        id: "rust-lib",
+        detail: "Una libreria, con un test. Serve Rust",
+        main: "src/lib.rs",
+        files: &[
+            ("Cargo.toml", CARGO),
             (
-                "Cargo.toml",
-                r#"[package]
-name = "NOME"
-version = "0.1.0"
-edition = "2024"
+                "src/lib.rs",
+                r#"pub fn saluto(nome: &str) -> String {
+    format!("Ciao, {nome}!")
+}
 
-[dependencies]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saluta_per_nome() {
+        assert_eq!(saluto("Ada"), "Ciao, Ada!");
+    }
+}
 "#,
             ),
-            ("src/main.rs", "fn main() {\n    println!(\"Ciao!\");\n}\n"),
             (".gitignore", "/target\n"),
         ],
         installs: None,
@@ -461,6 +375,10 @@ pub fn package_name(name: &str) -> String {
 }
 
 impl Template {
+    pub fn find(id: &str) -> Option<&'static Self> {
+        TEMPLATES.iter().find(|template| template.id == id)
+    }
+
     /// Scrive i file in `folder`, che deve essere vuota.
     pub fn write(&self, folder: &Path, name: &str) -> io::Result<()> {
         for (path, text) in self.files {
@@ -481,10 +399,29 @@ mod tests {
         creation::Control,
         detect,
         generators::{self, Order, Recipe},
+        java_template::{Build, DEFAULT_GROUP, JavaProject},
         project::ProjectFile,
         run,
         sdk::Sdks,
     };
+
+    /// Le scelte che danno ognuno dei progetti, con il nome che avevano da soli.
+    fn recipe(id: &str) -> Recipe {
+        let build = match id {
+            "java" => Build::None,
+            "java-maven" => Build::Maven,
+            "java-gradle" => Build::Gradle { kotlin: true },
+            "java-gradle-groovy" => Build::Gradle { kotlin: false },
+            _ => return Recipe::Bundled(Template::find(id).unwrap()),
+        };
+        Recipe::Java(JavaProject {
+            build,
+            group: DEFAULT_GROUP.into(),
+            artifact: package_name("Mio Progetto"),
+            jdk: None,
+            sample: true,
+        })
+    }
 
     #[test]
     fn every_template_is_recognized_and_runs() {
@@ -493,6 +430,7 @@ mod tests {
             ("empty", None, None),
             ("java-maven", Some("maven"), Some("mvn compile exec:java")),
             ("java-gradle", Some("gradle"), Some("gradle run")),
+            ("java-gradle-groovy", Some("gradle"), Some("gradle run")),
             ("javascript", Some("node"), Some("npm run start")),
             ("typescript", Some("node"), Some("npm run start")),
             ("angular", Some("node"), Some("npm run start")),
@@ -520,12 +458,11 @@ mod tests {
             ),
             ("java", Some("java"), Some("java src/Main.java")),
             ("rust", Some("cargo"), Some("cargo run")),
+            ("rust-lib", Some("cargo"), Some("cargo test")),
         ] {
-            let template = TEMPLATES.iter().find(|template| template.id == id);
-            let template = template.unwrap();
             let root = folder.path().join(id);
             let order = Order {
-                recipe: Recipe::Bundled(template),
+                recipe: recipe(id),
                 name: "Mio Progetto".into(),
                 root: root.clone(),
                 git: false,
@@ -538,8 +475,8 @@ mod tests {
                 generators::make(&control, &order).is_err(),
                 "non si sovrascrive"
             );
-            let main = (!template.main.is_empty()).then(|| root.join(template.main));
-            assert_eq!(created.main, main);
+            assert_eq!(created.main.is_some(), id != "empty");
+            assert!(created.main.is_none_or(|main| main.is_file()));
             let file = ProjectFile::load(&root).unwrap();
             assert_eq!(file.name, "Mio Progetto");
             let found = file.modules.first().map(|module| module.kind.as_str());
@@ -553,9 +490,11 @@ mod tests {
             let debug =
                 debug.map(|debug| (debug.adapter.as_str(), debug.program.replace('\\', "/")));
             let expected = match id {
-                "empty" | "rust" => None,
+                "empty" | "rust" | "rust-lib" => None,
                 "java" => Some((run::JAVA, "src/Main.java")),
-                "java-maven" | "java-gradle" => Some((run::JAVA, "com.example.Main")),
+                "java-maven" | "java-gradle" | "java-gradle-groovy" => {
+                    Some((run::JAVA, "com.example.Main"))
+                }
                 "javascript" => Some((run::NODE, "index.js")),
                 "typescript" => Some((run::NODE, "src/index.ts")),
                 "angular" => Some((run::BROWSER, "")),
@@ -564,7 +503,68 @@ mod tests {
             let expected = expected.map(|(adapter, program)| (adapter, program.to_owned()));
             assert_eq!(debug, expected, "{id}");
             let install = detect::install(&root, &file.modules);
-            assert!(install.is_some() || template.installs.is_none(), "{id}");
+            let installs = Template::find(id).and_then(|template| template.installs);
+            assert!(install.is_some() || installs.is_none(), "{id}");
+        }
+    }
+
+    /// L'impronta di percorsi e testi, uguale su ogni sistema.
+    fn digest(root: &Path) -> String {
+        use sha2::{Digest, Sha256};
+        let mut files = Vec::new();
+        let mut folders = vec![root.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let name = path.strip_prefix(root).unwrap().display().to_string();
+                let text = fs::read_to_string(&path).unwrap().replace('\r', "");
+                files.push((name.replace('\\', "/"), text));
+            }
+        }
+        files.sort();
+        let mut hasher = Sha256::new();
+        for (name, text) in files.iter().filter(|(name, _)| name != ".devme") {
+            hasher.update(format!("{name}\0{text}\0"));
+        }
+        let bytes = hasher.finalize();
+        bytes[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Con le opzioni predefinite i file restano quelli di sempre.
+    #[test]
+    fn default_files_do_not_change() {
+        for (id, expected) in [
+            ("empty", "e3b0c44298fc1c14"),
+            ("java", "5375547bdfb9123d"),
+            ("java-maven", "a8fe49d77b5052fb"),
+            ("java-gradle", "9f378d5baa2a00b4"),
+            ("javascript", "654828d8723415b8"),
+            ("typescript", "86c02246c5950687"),
+            ("angular", "7fa7cb66d903619a"),
+            ("python-pip", "053864fd72660090"),
+            ("python-fastapi", "661313c5f45a21c4"),
+            ("python-uv", "80739e030c3f5264"),
+            ("python-poetry", "11dc6060c1f56f18"),
+            ("python-pipenv", "32832b43a6ce3c3b"),
+            ("python-pdm", "95f9596ab120ceb2"),
+            ("python-hatch", "a023aed2edbe6663"),
+            ("python-conda", "bb3bb2624264d5f8"),
+            ("rust", "4e50a6d0d94a14e9"),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            match recipe(id) {
+                Recipe::Java(project) => project.write(folder.path()).unwrap(),
+                Recipe::Bundled(template) => template.write(folder.path(), "Mio Progetto").unwrap(),
+                _ => unreachable!(),
+            }
+            assert_eq!(digest(folder.path()), expected, "{id}");
         }
     }
 

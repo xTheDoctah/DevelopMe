@@ -41,24 +41,34 @@ progetto apre una cartella esistente. Le due voci sono anche nel menu del nome d
 
 ### Nuovo progetto
 
-A sinistra si sceglie da cosa partire, a destra le opzioni. Tab e shift+Tab passano da un controllo
-all'altro e all'elenco, le frecce cambiano una scelta, lo spazio un interruttore, Invio crea, Esc annulla o
-chiude.
+A sinistra si sceglie la categoria, a destra le opzioni: nome, posizione, repository git, poi quelle della
+categoria. Si vedono solo quelle che c'entrano con le scelte fatte; cambiando categoria e tornando indietro si
+ritrovano. Tab e shift+Tab passano da un gruppo all'altro e all'elenco, le frecce cambiano una scelta, lo
+spazio un interruttore, Invio crea, Esc annulla o chiude.
 
-| Generatore | Cosa si sceglie | Cosa serve |
+| Categoria | Cosa si sceglie | Cosa serve per crearlo |
 |---|---|---|
+| Java | sistema di build: nessuno, Maven o Gradle, con DSL Groovy o Kotlin; JDK; codice di esempio; nelle impostazioni avanzate gruppo e artefatto | niente |
+| Python | pip (venv), uv, Poetry, Pipenv, PDM, Hatch o conda | niente |
+| JavaScript, TypeScript | semplice con Node, o con [Vite](https://vite.dev) | niente; con Vite la rete e Node |
+| Rust | eseguibile o libreria | niente |
+| Progetto vuoto | | niente |
 | Spring Boot | Maven o Gradle (Groovy o Kotlin), linguaggio, versione di Spring Boot e di Java, jar o war, gruppo, artefatto, package, dipendenze | la rete |
-| Angular | fogli di stile, routing, SSR, file per i test | la rete e Node |
-| React, Vue, Svelte | con [Vite](https://vite.dev): il framework, o nessuno, e TypeScript o JavaScript | la rete e Node |
-| Inclusi | vuoto, Java da solo o con Maven o Gradle, JavaScript, TypeScript, un'app Angular minima, Python con pip, FastAPI, uv, Poetry, Pipenv, PDM, Hatch o conda, Rust | niente per crearli |
+| Angular | da Angular CLI: fogli di stile, routing, SSR, file per i test; oppure un'app minima | la rete e Node; per quella minima niente |
+| React, Vue, Svelte | con Vite: TypeScript o JavaScript; per React anche ESLint | la rete e Node |
+| FastAPI | | niente |
 | I miei modelli | cartelle salvate da te | niente |
 
+Per Java si può scegliere un JDK installato, uno da scaricare o quello del sistema. La scelta si scrive in
+`.devme`; se il JDK manca, al primo avvio Fucina propone di scaricarlo. Maven e Gradle devono essere
+installati. Per i progetti con Node si usa npm.
+
 Per Spring Boot versioni, opzioni e dipendenze si leggono da [start.spring.io](https://start.spring.io), con
-`curl`, quando scegli il generatore. Le dipendenze si cercano scrivendo; quelle che non funzionano con la
+`curl`, quando scegli la categoria. Le dipendenze si cercano scrivendo; quelle che non funzionano con la
 versione scelta sono spente e dicono quale serve. Al servizio arrivano solo i valori che vedi nella
 finestra, tranne la posizione. La versione di Java proposta è, se possibile, una già installata.
 
-Angular e Vite si creano con i loro programmi ufficiali, `@angular/cli` e `create-vite`, che `npx` scarica
+Angular CLI e Vite creano i progetti con i loro programmi ufficiali, `@angular/cli` e `create-vite`, che `npx` scarica
 nella versione attuale. La finestra mostra il comando prima di eseguirlo e, mentre lavora, ciò che scrive.
 Le dipendenze si installano dopo, nel pannello Esecuzione, se lasci la spunta.
 

@@ -11,17 +11,18 @@ use crate::{
     commands::{Indent, Move, Newline, Outdent},
     generators::command_line,
     initializr::{BOOT, Dependency, JAVA},
+    java_template::{Build, DEFAULT_RELEASE},
     new_project::{
-        ARTIFACT, GIT, GROUP, Generator, INSTALL, Item, NAME, NewProject, PACKAGE, PLACE, REPLACE,
-        Row, SEARCH, SOURCE, Service, TITLE,
+        ADVANCED, ARTIFACT, BUILD, DSL, GIT, GROUP, Generator, INSTALL, Item, JDK, NAME,
+        NewProject, PACKAGE, PLACE, REPLACE, Row, SEARCH, SOURCE, Service, TITLE,
     },
     sdk::major,
     settings::Settings,
     theme::{self, Colors},
-    widgets::{button, checkbox, field, popup, primary_button},
+    widgets::{button, checkbox, field, popup, primary_button, radio},
 };
 
-/// Sotto questa larghezza della finestra dell'editor, l'elenco dei generatori si restringe.
+/// Sotto questa larghezza della finestra dell'editor, l'elenco delle categorie si restringe.
 const NARROW: f32 = 640.;
 
 fn label(item: Item) -> &'static str {
@@ -36,46 +37,53 @@ fn label(item: Item) -> &'static str {
         Item::Field(TITLE) => "Nome del modello",
         Item::Field(REPLACE) => "Nome da sostituire con quello di ogni nuovo progetto",
         Item::Field(_) => "",
-        Item::Choice("type") => "Strumento",
+        Item::Choice("type") => "Tipo di progetto",
         Item::Choice("language") => "Linguaggio",
         Item::Choice("bootVersion") => "Spring Boot",
         Item::Choice("packaging") => "Pacchetto",
         Item::Choice("javaVersion") => "Java",
         Item::Choice("configurationFileFormat") => "File di configurazione",
         Item::Choice("style") => "Fogli di stile",
-        Item::Choice("framework") => "Framework",
-        Item::Choice("script") => "Linguaggio",
+        Item::Choice(BUILD) => "Sistema di build",
+        Item::Choice(DSL) => "DSL di Gradle",
+        Item::Choice(JDK) => "JDK",
+        Item::Choice("python-tool") => "Ambiente e strumento",
+        Item::Choice("javascript-with" | "typescript-with") => "Tipo di progetto",
+        Item::Choice("crate") => "Tipo di progetto",
+        Item::Choice("angular-with") => "Da cosa partire",
+        Item::Choice("react-script" | "vue-script" | "svelte-script") => "Linguaggio",
         Item::Choice(id) => id,
         Item::Switch("routing") => "Routing",
         Item::Switch("ssr") => "Rendering sul server (SSR)",
         Item::Switch("tests") => "File per i test",
+        Item::Switch("sample") => "Aggiungi codice di esempio",
+        Item::Switch("eslint") => "ESLint invece di Oxlint",
+        Item::Switch(ADVANCED) => "Impostazioni avanzate",
         Item::Switch(INSTALL) => "Installa subito le dipendenze, nel pannello Esecuzione",
         Item::Switch(GIT) => "Crea un repository git",
         Item::Switch(id) => id,
     }
 }
 
+/// Le versioni, che possono essere tante: restano un elenco compatto.
+const LISTS: [&str; 3] = [BOOT, JAVA, JDK];
+
 fn muted(text: impl Into<SharedString>, colors: Colors) -> Div {
     div().text_color(colors.muted).child(text.into())
 }
 
 impl NewProject {
-    /// L'elenco dei generatori, con un titolo per ogni gruppo.
+    /// L'elenco delle categorie, con un titolo per ogni gruppo.
     fn sidebar(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = theme::colors(cx);
-        let kind = |generator: &Generator| match generator {
-            Generator::Spring | Generator::Angular | Generator::Vite => "Con la rete",
-            Generator::Bundled(_) => "Inclusi",
-            Generator::User(_) | Generator::SaveTemplate => "I miei modelli",
-        };
         let mut last = "";
         let rows: Vec<_> = (self.generators.iter().enumerate())
             .map(|(index, generator)| {
-                let title = kind(generator);
+                let title = generator.group();
                 let header = (title != last).then_some(title);
                 last = title;
                 let selector = format!("template-{}", generator.id());
-                // Titolo e voce insieme: così la posizione è quella del generatore.
+                // Titolo e voce insieme: così la posizione è quella della categoria.
                 div()
                     .flex_none()
                     .children(header.map(|title| {
@@ -160,14 +168,19 @@ impl NewProject {
             }
             Item::Choice(id) => {
                 let choice = &self.choices[id];
+                let is_list = LISTS.contains(&id);
                 let buttons = choice.values.iter().enumerate();
                 let buttons = buttons.map(|(index, (value, name))| {
                     let selector = format!("choice-{id}-{value}");
-                    button((id, index), name.clone(), colors)
-                        .debug_selector(|| selector)
-                        .when(index == choice.selected, |button| {
-                            button.bg(colors.selection)
-                        })
+                    let selected = index == choice.selected;
+                    let one = match (is_list, selected) {
+                        (false, _) => radio((id, index), name.clone(), selected, colors),
+                        (true, true) => {
+                            button((id, index), format!("✓ {name}"), colors).bg(colors.selection)
+                        }
+                        (true, false) => button((id, index), name.clone(), colors),
+                    };
+                    one.debug_selector(|| selector)
                         .on_click(cx.listener(move |this, _, _, cx| this.select(id, index, cx)))
                 });
                 let buttons: Vec<_> = buttons.collect();
@@ -177,7 +190,10 @@ impl NewProject {
                         .track_focus(&choice.focus)
                         .flex()
                         .flex_wrap()
-                        .gap_1()
+                        .map(|group| match is_list {
+                            true => group.gap_1(),
+                            false => group.gap_x_4(),
+                        })
                         .children(buttons),
                 )
             }
@@ -193,7 +209,11 @@ impl NewProject {
                         .gap_2()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
-                        .child(checkbox("box", switch.on, colors))
+                        .child(match (id, switch.on) {
+                            (ADVANCED, true) => div().w(px(16.)).child("▾").into_any_element(),
+                            (ADVANCED, false) => div().w(px(16.)).child("▸").into_any_element(),
+                            (_, on) => checkbox("box", on, colors).into_any_element(),
+                        })
                         .child(div().min_w_0().child(label(item))),
                 )
             }
@@ -327,7 +347,18 @@ impl NewProject {
             )
     }
 
-    /// Ciò che si dice del generatore scelto, sotto i suoi controlli.
+    /// Avvisa se la versione di Java scelta non c'è ancora.
+    fn missing_jdk(&self, java: &str) -> Option<String> {
+        let java = major(java)?;
+        (!self.jdks.contains(&java)).then(|| {
+            format!(
+                "Java {java} non è tra i JDK installati: se serve proprio quello, al primo avvio \
+                 Fucina propone di scaricarlo"
+            )
+        })
+    }
+
+    /// Ciò che si dice della categoria scelta, sotto i suoi controlli.
     fn notes(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let colors = theme::colors(cx);
         let mut notes = Vec::new();
@@ -351,17 +382,9 @@ impl NewProject {
                         ),
                 ),
                 Service::Ready(_) => {
-                    let java = self.value(JAVA);
-                    let missing = major(java).is_some_and(|java| !self.jdks.contains(&java));
-                    if missing && !self.jdks.is_empty() {
-                        notes.push(muted(
-                            format!(
-                                "Java {java} non è tra i JDK installati: se serve proprio quello, \
-                                 al primo avvio Fucina propone di scaricarlo"
-                            ),
-                            colors,
-                        ));
-                    }
+                    let missing = self.missing_jdk(self.value(JAVA));
+                    let missing = missing.filter(|_| !self.jdks.is_empty());
+                    notes.extend(missing.map(|text| muted(text, colors)));
                     notes.push(muted(
                         "Il progetto lo crea start.spring.io, che riceve i valori scelti qui, \
                          tranne la posizione",
@@ -369,22 +392,18 @@ impl NewProject {
                     ));
                 }
             },
-            Generator::Angular | Generator::Vite => {
-                let arguments = self.npx(cx).unwrap_or_default();
-                notes.push(muted(
-                    "Serve Node. Il programma ufficiale si scarica nella versione attuale; verrà \
-                     eseguito:",
-                    colors,
-                ));
-                notes.push(
-                    div()
-                        .debug_selector(|| "project-command".into())
-                        .child(command_line(&arguments)),
-                );
-            }
-            Generator::Bundled(_) => {
-                let detail = self.current().template().map(|template| template.detail);
-                notes.extend(detail.map(|detail| muted(detail, colors)));
+            Generator::Java => {
+                let detail = match self.build() {
+                    Build::None => "Serve Java. Con più classi, Java 22 o successivo".to_owned(),
+                    Build::Maven => {
+                        let release = major(self.value(JDK)).unwrap_or(DEFAULT_RELEASE);
+                        format!("Servono Java {release} e Maven")
+                    }
+                    Build::Gradle { .. } => "Servono Java e Gradle".to_owned(),
+                };
+                notes.push(muted(detail, colors));
+                let missing = self.missing_jdk(self.value(JDK));
+                notes.extend(missing.map(|text| muted(text, colors)));
             }
             Generator::User(template) => {
                 let text = match template.replace.as_str() {
@@ -411,6 +430,20 @@ impl NewProject {
                  nome si sostituisce solo dove è una parola intera; vuoto non si sostituisce nulla",
                 colors,
             )),
+            _ => {}
+        }
+        notes.extend((self.template()).map(|template| muted(template.detail, colors)));
+        if let Some(arguments) = self.npx(cx) {
+            notes.push(muted(
+                "Serve Node. Il programma ufficiale si scarica nella versione attuale; verrà \
+                 eseguito:",
+                colors,
+            ));
+            notes.push(
+                div()
+                    .debug_selector(|| "project-command".into())
+                    .child(command_line(&arguments)),
+            );
         }
         if *self.current() != Generator::SaveTemplate
             && let Ok(root) = self.root(cx)

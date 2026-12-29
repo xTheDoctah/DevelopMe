@@ -17,8 +17,10 @@ use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use crate::{
     archive::tests::{gzip, tar},
     initializr::tests::SAVED,
+    java_template::Build,
     new_project::{
-        ARTIFACT, GROUP, Item, NAME, NewProject, PACKAGE, PLACE, SEARCH, SOURCE, Service,
+        ADVANCED, ARTIFACT, BUILD, DSL, GIT, GROUP, INSTALL, Item, JDK, NAME, NewProject, PACKAGE,
+        PLACE, SEARCH, SOURCE, Service,
     },
     run,
     tests::{all_plugins, click, open, press, temporary, text, wait_until},
@@ -175,6 +177,27 @@ fn tab_to(view: &Entity<NewProject>, item: Item, cx: &mut VisualTestContext) {
     panic!("Tab non arriva a {item:?}");
 }
 
+/// Sceglie una categoria, anche se nell'elenco non si vede.
+fn start_from(view: &Entity<NewProject>, generator: &str, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        let index = view.generators.iter().position(|one| one.id() == generator);
+        view.choose_generator(index.unwrap(), cx);
+    });
+    cx.run_until_parked();
+}
+
+fn choose(
+    view: &mut NewProject,
+    choices: &[(&'static str, &str)],
+    cx: &mut gpui::Context<NewProject>,
+) {
+    for (id, value) in choices {
+        let values = &view.choices[id].values;
+        let index = values.iter().position(|(one, _)| one == value);
+        view.select(id, index.unwrap(), cx);
+    }
+}
+
 fn is_opened(workspace: &Entity<Workspace>, root: &Path, cx: &VisualTestContext) -> bool {
     workspace.read_with(cx, |workspace, cx| {
         workspace.project(cx).as_deref() == Some(root)
@@ -194,9 +217,9 @@ fn a_spring_project_is_created_with_the_keyboard(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(site.requests().is_empty(), "la rete non si usa da sola");
 
-    // Dal nome all'elenco dei generatori, e fino al primo.
+    // Dal nome all'elenco delle categorie, e da Java fino a Spring Boot.
     cx.simulate_keystrokes("shift-tab");
-    cx.simulate_keystrokes("up up up up");
+    cx.simulate_keystrokes("down down down down down down");
     wait_until(cx, |cx| is_ready(&view, cx));
     assert_eq!(field(&view, GROUP, cx), "com.example");
     assert_eq!(field(&view, ARTIFACT, cx), "negozio");
@@ -232,7 +255,7 @@ fn a_spring_project_is_created_with_the_keyboard(cx: &mut TestAppContext) {
     assert!(!view.read_with(cx, |view, _| view.is_creating()));
 
     // Fuori dalla ricerca Invio crea.
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("shift-tab enter");
     let root = folder.path().join("negozio2");
     wait_until(cx, |cx| is_opened(&workspace, &root, cx));
     assert_eq!(text(&workspace, cx), APPLICATION);
@@ -344,7 +367,7 @@ fn problems_leave_the_window_as_it_was(cx: &mut TestAppContext) {
     // Una cartella piena non si tocca, qualunque sia il generatore.
     fs::create_dir(folder.path().join("negozio")).unwrap();
     fs::write(folder.path().join("negozio/mio.txt"), "mio").unwrap();
-    for generator in ["template-spring", "template-vite"] {
+    for generator in ["template-spring", "template-react"] {
         click(generator, cx);
         cx.run_until_parked();
         click("project-create", cx);
@@ -403,6 +426,13 @@ fn every_control_is_reached_even_in_a_small_window(cx: &mut TestAppContext) {
     for window in [size(px(1200.), px(900.)), size(px(520.), px(400.))] {
         cx.simulate_resize(window);
         let generators = view.read_with(cx, |view, _| view.generators.clone());
+        // Java con tutto ciò che può mostrare.
+        view.update(cx, |view, cx| {
+            choose(view, &[(BUILD, "gradle")], cx);
+            if !view.is_on(ADVANCED) {
+                view.toggle(ADVANCED, cx);
+            }
+        });
         for (index, generator) in generators.into_iter().enumerate() {
             view.update_in(cx, |view, window, cx| {
                 view.choose_generator(index, cx);
@@ -456,8 +486,7 @@ fn every_control_is_reached_even_in_a_small_window(cx: &mut TestAppContext) {
     }
 
     // Le scelte con le frecce, gli interruttori con lo spazio.
-    view.update(cx, |view, cx| view.choose_generator(1, cx));
-    cx.run_until_parked();
+    start_from(&view, "angular", cx);
     tab_to(&view, Item::Choice("style"), cx);
     cx.simulate_keystrokes("right right left");
     tab_to(&view, Item::Switch("ssr"), cx);
@@ -469,6 +498,256 @@ fn every_control_is_reached_even_in_a_small_window(cx: &mut TestAppContext) {
         "negozio",
         "lo spazio non finisce nei campi"
     );
+}
+
+const START: [Item; 3] = [Item::Field(NAME), Item::Field(PLACE), Item::Switch(GIT)];
+
+#[gpui::test]
+fn every_category_shows_only_its_options(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (config, folder) = (temporary(), temporary());
+    let site = spring();
+    let (workspace, cx) = open(Some(folder.path()), all_plugins(), &config, cx);
+    let view = open_view(&workspace, &site.address, cx);
+    use Item::{Choice, Field, Switch};
+    let install = Switch(INSTALL);
+    let vite = |id| vec![Choice(id), install];
+    for (generator, choices, expected) in [
+        (
+            "java",
+            vec![],
+            vec![Choice(BUILD), Choice(JDK), Switch("sample")],
+        ),
+        (
+            "java",
+            vec![(BUILD, "maven")],
+            vec![
+                Choice(BUILD),
+                Choice(JDK),
+                Switch("sample"),
+                Switch(ADVANCED),
+            ],
+        ),
+        (
+            "java",
+            vec![(BUILD, "gradle")],
+            vec![
+                Choice(BUILD),
+                Choice(DSL),
+                Choice(JDK),
+                Switch("sample"),
+                Switch(ADVANCED),
+            ],
+        ),
+        ("python", vec![], vec![Choice("python-tool")]),
+        ("javascript", vec![], vec![Choice("javascript-with")]),
+        (
+            "javascript",
+            vec![("javascript-with", "vite")],
+            vite("javascript-with"),
+        ),
+        ("typescript", vec![], vite("typescript-with")),
+        ("rust", vec![], vec![Choice("crate")]),
+        ("empty", vec![], vec![]),
+        (
+            "angular",
+            vec![],
+            vec![
+                Choice("angular-with"),
+                Choice("style"),
+                Switch("routing"),
+                Switch("ssr"),
+                Switch("tests"),
+                install,
+            ],
+        ),
+        (
+            "angular",
+            vec![("angular-with", "minimal")],
+            vite("angular-with"),
+        ),
+        (
+            "react",
+            vec![],
+            vec![Choice("react-script"), Switch("eslint"), install],
+        ),
+        ("vue", vec![], vite("vue-script")),
+        ("svelte", vec![], vite("svelte-script")),
+        ("fastapi", vec![], vec![install]),
+    ] {
+        start_from(&view, generator, cx);
+        view.update(cx, |view, cx| choose(view, &choices, cx));
+        cx.run_until_parked();
+        let items = view.read_with(cx, |view, _| view.items());
+        assert_eq!(items[..3], START, "{generator}");
+        assert_eq!(items[3..], expected, "{generator} {choices:?}");
+    }
+    assert!(site.requests().is_empty(), "la rete serve solo a Spring");
+
+    start_from(&view, "spring", cx);
+    wait_until(cx, |cx| is_ready(&view, cx));
+    let items = view.read_with(cx, |view, _| view.items());
+    assert_eq!(items[..3], START);
+    for wanted in [
+        Field(PACKAGE),
+        Choice("type"),
+        Choice("language"),
+        Choice("packaging"),
+        Field(SEARCH),
+    ] {
+        assert!(items.contains(&wanted), "{wanted:?}");
+    }
+    start_from(&view, "save-template", cx);
+    assert!(!view.read_with(cx, |view, _| view.items().contains(&Field(NAME))));
+}
+
+#[gpui::test]
+fn choices_are_kept_and_found_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (config, folder) = (temporary(), temporary());
+    let near = folder.path().join("vecchio");
+    fs::create_dir(&near).unwrap();
+    let (workspace, cx) = open(Some(&near), all_plugins(), &config, cx);
+    let view = open_view(&workspace, "", cx);
+    // Un solo JDK, finto: così non contano quelli del computer.
+    let jdk = folder.path().join("jdk/mio");
+    fs::create_dir_all(jdk.join("bin")).unwrap();
+    let compiler = format!("javac{}", std::env::consts::EXE_SUFFIX);
+    fs::write(jdk.join("bin").join(compiler), "").unwrap();
+    fs::write(jdk.join("release"), "JAVA_VERSION=\"22.0.1\"\n").unwrap();
+    view.update(cx, |view, cx| {
+        view.tools.sdks.jdks = vec![folder.path().join("jdk")];
+        view.list_jdks(cx);
+        let found = view.choices[JDK].values.iter().map(|(_, name)| &**name);
+        assert_eq!(
+            found.collect::<Vec<_>>(),
+            [
+                "Quello del sistema",
+                "25, da scaricare",
+                "22",
+                "21, da scaricare",
+                "17, da scaricare",
+                "11, da scaricare"
+            ]
+        );
+    });
+    cx.simulate_input("conti");
+    cx.run_until_parked();
+
+    // Con il mouse e con la tastiera: le frecce si fermano agli estremi del gruppo.
+    click("choice-build-gradle", cx);
+    cx.run_until_parked();
+    tab_to(&view, Item::Choice(DSL), cx);
+    cx.simulate_keystrokes("left left");
+    let value =
+        |id: &str, cx: &VisualTestContext| view.read_with(cx, |view, _| view.value(id).to_owned());
+    assert_eq!(value(DSL, cx), "groovy");
+    tab_to(&view, Item::Choice(JDK), cx);
+    cx.simulate_keystrokes("right right");
+    assert_eq!(value(JDK, cx), "22");
+    tab_to(&view, Item::Switch(ADVANCED), cx);
+    cx.simulate_keystrokes("enter tab");
+    press("edit.select-all", cx);
+    cx.simulate_input("it.prova");
+
+    click("template-python", cx);
+    cx.run_until_parked();
+    click("choice-python-tool-uv", cx);
+    click("template-java", cx);
+    cx.run_until_parked();
+    assert_eq!(value("python-tool", cx), "uv");
+    assert_eq!(field(&view, NAME, cx), "conti");
+    let items = view.read_with(cx, |view, _| view.items());
+    assert!(items.ends_with(&[Item::Field(GROUP), Item::Field(ARTIFACT)]));
+
+    // Un gruppo sbagliato si segnala anche con le impostazioni avanzate chiuse, e le riapre.
+    tab_to(&view, Item::Field(GROUP), cx);
+    cx.simulate_input("!");
+    click("project-advanced", cx);
+    cx.run_until_parked();
+    click("project-create", cx);
+    assert!(error(&view, cx).contains("Il gruppo"));
+    assert!(view.read_with(cx, |view, _| view.is_on(ADVANCED)));
+    cx.run_until_parked();
+    tab_to(&view, Item::Field(GROUP), cx);
+    press("edit.select-all", cx);
+    cx.simulate_input("it.prova");
+    cx.simulate_keystrokes("enter");
+
+    let root = folder.path().join("conti");
+    wait_until(cx, |cx| is_opened(&workspace, &root, cx));
+    assert!(text(&workspace, cx).starts_with("package it.prova;"));
+    assert!(root.join("build.gradle").is_file());
+    let file = crate::project::ProjectFile::load(&root).unwrap();
+    assert_eq!(file.java.as_deref(), Some("22"));
+    workspace.read_with(cx, |workspace, _| {
+        let selected = workspace.selected_configuration().unwrap();
+        assert_eq!(selected.command, "gradle run");
+        assert_eq!(selected.debug.as_ref().unwrap().program, "it.prova.Main");
+    });
+}
+
+/// Ogni voce dell'elenco di prima si ottiene ancora, con le opzioni a destra.
+#[gpui::test]
+fn everything_from_before_can_still_be_created(cx: &mut TestAppContext) {
+    let (config, folder) = (temporary(), temporary());
+    let (workspace, cx) = open(Some(folder.path()), all_plugins(), &config, cx);
+    let view = open_view(&workspace, "", cx);
+    cx.simulate_input("a");
+    cx.run_until_parked();
+    for (generator, choices, id) in [
+        ("empty", vec![], "empty"),
+        ("javascript", vec![], "javascript"),
+        ("typescript", vec![], "typescript"),
+        ("angular", vec![("angular-with", "minimal")], "angular"),
+        ("python", vec![], "python-pip"),
+        ("fastapi", vec![], "python-fastapi"),
+        ("python", vec![("python-tool", "uv")], "python-uv"),
+        ("python", vec![("python-tool", "poetry")], "python-poetry"),
+        ("python", vec![("python-tool", "pipenv")], "python-pipenv"),
+        ("python", vec![("python-tool", "pdm")], "python-pdm"),
+        ("python", vec![("python-tool", "hatch")], "python-hatch"),
+        ("python", vec![("python-tool", "conda")], "python-conda"),
+        ("rust", vec![], "rust"),
+    ] {
+        start_from(&view, generator, cx);
+        view.update(cx, |view, cx| {
+            choose(view, &choices, cx);
+            assert_eq!(view.template().unwrap().id, id);
+            assert_eq!(view.npx(cx), None);
+            assert_eq!(view.is_on(INSTALL), view.installs() == Some(true), "{id}");
+        });
+    }
+    for (generator, choices, wanted) in [
+        ("react", vec![], "react-ts"),
+        ("react", vec![("react-script", "js")], "react"),
+        ("vue", vec![], "vue-ts"),
+        ("vue", vec![("vue-script", "js")], "vue"),
+        ("svelte", vec![], "svelte-ts"),
+        ("svelte", vec![("svelte-script", "js")], "svelte"),
+        (
+            "typescript",
+            vec![("typescript-with", "vite")],
+            "vanilla-ts",
+        ),
+        ("javascript", vec![("javascript-with", "vite")], "vanilla"),
+    ] {
+        start_from(&view, generator, cx);
+        view.update(cx, |view, cx| {
+            choose(view, &choices, cx);
+            let command = view.npx(cx).unwrap().join(" ");
+            let expected =
+                format!("--yes create-vite@latest a --template {wanted} --no-interactive");
+            assert_eq!(command, expected);
+            assert!(view.is_on(INSTALL));
+        });
+    }
+    start_from(&view, "java", cx);
+    view.update(cx, |view, cx| {
+        assert_eq!(view.build(), Build::None);
+        choose(view, &[(BUILD, "gradle")], cx);
+        assert_eq!(view.build(), Build::Gradle { kotlin: true });
+    });
 }
 
 /// Un Node finto, in cui `npx` è questo programma.
@@ -495,7 +774,7 @@ fn official_programs_create_the_project(cx: &mut TestAppContext) {
     let (workspace, cx) = open(Some(&near), all_plugins(), &config, cx);
     let view = open_view(&workspace, "", cx);
     cx.simulate_input("Il Mio Sito");
-    click("template-vite", cx);
+    click("template-react", cx);
     cx.run_until_parked();
     let broken = "mkdir $3; echo 'npm notice x'; echo 'Serve Node 99' >&2; exit 1";
     let programs = fake_node(folder.path(), broken);
@@ -592,7 +871,7 @@ fn a_folder_is_saved_and_used_as_a_template(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Elimina");
     cx.run_until_parked();
     assert!(names(&config.path().join("templates")).is_empty());
-    assert!(view.read_with(cx, |view, _| view.current().id()) == "empty");
+    assert!(view.read_with(cx, |view, _| view.current().id()) == "java");
 }
 
 /// Con i servizi e i programmi veri: `cargo test -- --ignored real_projects`.
@@ -624,21 +903,14 @@ mod real_projects {
         let (workspace, cx) = open(Some(&near), all_plugins(), &config, cx);
         let view = open_view(&workspace, crate::initializr::SITE, cx);
         cx.simulate_input(name);
-        view.update(cx, |view, cx| {
-            let index = view.generators.iter().position(|one| one.id() == generator);
-            view.choose_generator(index.unwrap(), cx);
-            if view.current().installs() == Some(true) {
-                view.toggle("install", cx);
-            }
-        });
+        start_from(&view, generator, cx);
         if generator == "spring" {
             patient(cx, |cx| is_ready(&view, cx));
         }
         view.update(cx, |view, cx| {
-            for (id, value) in choices {
-                let values = &view.choices[id].values;
-                let index = values.iter().position(|(one, _)| one == value);
-                view.select(id, index.unwrap(), cx);
+            super::choose(view, choices, cx);
+            if view.is_on(INSTALL) {
+                view.toggle(INSTALL, cx);
             }
             prepare(view, cx);
         });
@@ -829,7 +1101,7 @@ mod real_projects {
     #[ignore = "scarica Angular CLI e le librerie; serve Node"]
     fn angular(cx: &mut TestAppContext) {
         let (_folder, root, selected) = create(
-            "angular-cli",
+            "angular",
             "Il Mio Sito",
             &[("style", "scss")],
             |_, _| {},
@@ -841,7 +1113,9 @@ mod real_projects {
         assert!(root.join("src/app/app.routes.ts").is_file());
         installed(&root);
         succeeds(&root, "npm run build");
-        answers(&root, &selected.command, 4200, "<app-root>");
+        let port = free_port();
+        let run = format!("{} -- --port {port}", selected.command);
+        answers(&root, &run, port, "<app-root>");
     }
 
     #[gpui::test]
@@ -853,7 +1127,7 @@ mod real_projects {
             }
         };
         let choices = [("style", "tailwind")];
-        let (_folder, root, _) = create("angular-cli", "sito", &choices, prepare, cx);
+        let (_folder, root, _) = create("angular", "sito", &choices, prepare, cx);
         assert!(root.join("src/server.ts").is_file());
         assert!(!root.join("src/app/app.routes.ts").exists());
         assert!(!root.join("src/app/app.spec.ts").exists());
@@ -861,42 +1135,163 @@ mod real_projects {
         succeeds(&root, "npm run build");
     }
 
-    fn vite(framework: &str, main: &str, cx: &mut TestAppContext) {
-        for script in ["ts", "js"] {
-            let choices = [("framework", framework), ("script", script)];
-            let mut context = cx.new_app();
-            let (_folder, root, selected) =
-                create("vite", "Il Mio Sito", &choices, |_, _| {}, &mut context);
-            assert_eq!(selected.command, "npm run dev");
-            let debug = selected.debug.as_ref().unwrap();
-            assert_eq!(debug.program, "http://localhost:5173");
-            let main = main.replace("EXT", script);
-            assert!(root.join(&main).is_file(), "{main}");
-            installed(&root);
-            succeeds(&root, "npm run build");
-            if script == "ts" {
-                answers(&root, &selected.command, 5173, "/src/main.ts");
-            }
-        }
+    fn vite(
+        generator: &str,
+        choices: &[(&'static str, &str)],
+        main: &str,
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, PathBuf) {
+        let mut context = cx.new_app();
+        let (folder, root, selected) =
+            create(generator, "Il Mio Sito", choices, |_, _| {}, &mut context);
+        assert_eq!(selected.command, "npm run dev");
+        let debug = selected.debug.as_ref().unwrap();
+        assert_eq!(debug.program, "http://localhost:5173");
+        assert!(root.join(main).is_file(), "{main}");
+        installed(&root);
+        succeeds(&root, "npm run build");
+        let port = free_port();
+        let run = format!("{} -- --port {port} --strictPort", selected.command);
+        answers(&root, &run, port, "/src/main.");
+        (folder, root)
     }
 
     #[gpui::test]
     #[ignore = "scarica Vite e le librerie; serve Node"]
     fn vite_projects(cx: &mut TestAppContext) {
-        for (framework, main) in [
-            ("react", "src/App.EXTx"),
-            ("vue", "src/App.vue"),
-            ("svelte", "src/App.svelte"),
-            ("vanilla", "src/main.EXT"),
+        for (generator, choices, main) in [
+            ("react", ("react-script", "ts"), "src/App.tsx"),
+            ("react", ("react-script", "js"), "src/App.jsx"),
+            ("vue", ("vue-script", "ts"), "src/main.ts"),
+            ("vue", ("vue-script", "js"), "src/main.js"),
+            ("svelte", ("svelte-script", "ts"), "src/main.ts"),
+            ("svelte", ("svelte-script", "js"), "src/main.js"),
+            ("typescript", ("typescript-with", "vite"), "src/main.ts"),
+            ("javascript", ("javascript-with", "vite"), "src/main.js"),
         ] {
-            vite(framework, main, cx);
+            vite(generator, &[choices], main, cx);
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "scarica Vite, ESLint e le librerie; serve Node"]
+    fn react_with_eslint(cx: &mut TestAppContext) {
+        let prepare = |view: &mut NewProject, cx: &mut gpui::Context<NewProject>| {
+            view.toggle("eslint", cx);
+        };
+        let (_folder, root, _) = create("react", "sito", &[], prepare, cx);
+        let package = fs::read_to_string(root.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"eslint\"") && !package.contains("oxlint"),
+            "{package}"
+        );
+        installed(&root);
+        succeeds(&root, "npm run lint");
+        succeeds(&root, "npm run build");
+    }
+
+    /// Crea, compila ed esegue un progetto Java con il JDK installato più recente, e si ferma su un
+    /// breakpoint.
+    fn java(choices: &[(&'static str, &str)], compile: &str, main: &str, cx: &mut TestAppContext) {
+        let jdks = Sdks::system().installed(crate::sdk::Kind::Java);
+        let jdks = jdks
+            .iter()
+            .filter_map(|jdk| crate::sdk::major(&jdk.version));
+        let jdk = jdks.max().expect("serve un JDK").to_string();
+        let mut choices = choices.to_vec();
+        choices.push((JDK, &jdk));
+        let (_folder, root, selected) = create("java", "Mio Progetto", &choices, |_, _| {}, cx);
+        let file = ProjectFile::load(&root).unwrap();
+        assert_eq!(file.java.as_deref(), Some(&*jdk));
+        if !compile.is_empty() {
+            succeeds(&root, &with_tools(compile));
+        }
+        let output = command(&root, &with_tools(&selected.command))
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && printed.contains("Ciao!"),
+            "{output:?}"
+        );
+        java_tests::stops_at(&root, &selected, &root.join(main), "println");
+    }
+
+    /// Maven e Gradle possono stare fuori dal PATH, nelle cartelle di FUCINA_MAVEN e FUCINA_GRADLE.
+    fn with_tools(line: &str) -> String {
+        let folder = |name| std::env::var(name).unwrap_or_default();
+        let (maven, gradle) = (folder("FUCINA_MAVEN"), folder("FUCINA_GRADLE"));
+        format!("PATH=\"{maven}:{gradle}:$PATH\" {line}")
+    }
+
+    #[gpui::test]
+    #[ignore = "serve un JDK"]
+    fn java_alone(cx: &mut TestAppContext) {
+        java(&[], "", "src/Main.java", cx);
+    }
+
+    const MAIN: &str = "src/main/java/com/example/Main.java";
+
+    #[gpui::test]
+    #[ignore = "servono un JDK e Maven, che scarica i suoi plugin"]
+    fn java_with_maven(cx: &mut TestAppContext) {
+        java(&[(BUILD, "maven")], "mvn -B package", MAIN, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "servono un JDK e Gradle"]
+    fn java_with_gradle_groovy(cx: &mut TestAppContext) {
+        let choices = [(BUILD, "gradle"), (DSL, "groovy")];
+        java(&choices, "gradle --no-daemon build", MAIN, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "servono un JDK e Gradle"]
+    fn java_with_gradle_kotlin(cx: &mut TestAppContext) {
+        let choices = [(BUILD, "gradle"), (DSL, "kotlin")];
+        java(&choices, "gradle --no-daemon build", MAIN, cx);
+    }
+
+    /// Senza codice di esempio e con altri nomi, i file per Maven e Gradle restano validi.
+    #[gpui::test]
+    #[ignore = "servono un JDK, Maven e Gradle"]
+    fn java_without_the_sample(cx: &mut TestAppContext) {
+        let _ = cx;
+        for (build, line) in [
+            (Build::Maven, "mvn -B package"),
+            (Build::Gradle { kotlin: true }, "gradle --no-daemon build"),
+            (Build::Gradle { kotlin: false }, "gradle --no-daemon build"),
+        ] {
+            let folder = temporary();
+            let project = crate::java_template::JavaProject {
+                build,
+                group: "it.mia-ditta".into(),
+                artifact: "conti".into(),
+                jdk: None,
+                sample: false,
+            };
+            project.write(folder.path()).unwrap();
+            succeeds(folder.path(), &with_tools(line));
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "serve Rust"]
+    fn rust_projects(cx: &mut TestAppContext) {
+        for (kind, line) in [("bin", "cargo run"), ("lib", "cargo test")] {
+            let mut context = cx.new_app();
+            let choices = [("crate", kind)];
+            let (_folder, root, selected) =
+                create("rust", "Mio Progetto", &choices, |_, _| {}, &mut context);
+            assert_eq!(selected.command, line);
+            succeeds(&root, line);
         }
     }
 
     #[gpui::test]
     #[ignore = "scarica FastAPI; serve Python 3"]
     fn fastapi(cx: &mut TestAppContext) {
-        let (_folder, root, selected) = create("python-fastapi", "servizio", &[], |_, _| {}, cx);
+        let (_folder, root, selected) = create("fastapi", "servizio", &[], |_, _| {}, cx);
         assert_eq!(selected.debug.as_ref().unwrap().adapter, run::PYTHON);
         installed(&root);
         // Ora il comando usa l'ambiente appena creato.
@@ -918,7 +1313,13 @@ mod real_projects {
         succeeds(&root, "npx tsc --noEmit");
         succeeds(&root, &selected.command);
         let mut context = cx.new_app();
-        let (_folder, root, _) = create("angular", "prova", &[], |_, _| {}, &mut context);
+        let (_folder, root, _) = create(
+            "angular",
+            "prova",
+            &[("angular-with", "minimal")],
+            |_, _| {},
+            &mut context,
+        );
         installed(&root);
         succeeds(&root, "npm run build");
     }
