@@ -94,6 +94,7 @@ pub struct Workspace {
     pub settings: Option<(Entity<SettingsView>, Subscription)>,
     pub prompt: Option<(Entity<TextPrompt>, Subscription)>,
     pub run_settings: Option<(Entity<RunSettings>, Subscription)>,
+    /// Finché crea si chiude solo da sé.
     pub new_project: Option<(Entity<NewProjectView>, Subscription)>,
     /// Finché scarica si chiude solo da sé.
     pub clone: Option<(Entity<CloneView>, Subscription)>,
@@ -1948,12 +1949,13 @@ impl Workspace {
         self.settings = None;
         self.prompt = None;
         self.run_settings = None;
-        self.new_project = None;
         self.compare = None;
         self.open_menu = None;
         self.context_menu = None;
-        // Un comando dato da tastiera non deve fermare uno scaricamento.
+        // Un comando dato da tastiera non deve fermare uno scaricamento o una creazione.
         self.clone = (self.clone.take()).filter(|(view, _)| view.read(cx).is_cloning());
+        self.new_project =
+            (self.new_project.take()).filter(|(view, _)| view.read(cx).is_creating());
         window.focus(&self.focus_handle(cx), cx);
         cx.notify();
     }

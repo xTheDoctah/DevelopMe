@@ -8,7 +8,7 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    dev_server,
+    debuggable, dev_server,
     project::Module,
     run::{self, DebugConfiguration, RunConfiguration},
 };
@@ -136,8 +136,8 @@ pub fn commands(root: &Path, modules: &[Module]) -> Vec<RunConfiguration> {
                 directory => format!("{command} ({directory})"),
             },
             debug: match tool.kind {
-                "node" => angular_debug(&folder, &command),
-                _ => None,
+                "node" if folder.join("angular.json").is_file() => angular_debug(&folder, &command),
+                _ => debuggable::find(tool.kind, &folder, &command),
             },
             command,
             directory: module.directory.clone(),
@@ -145,6 +145,17 @@ pub fn commands(root: &Path, modules: &[Module]) -> Vec<RunConfiguration> {
         }));
     }
     found
+}
+
+/// Il comando che installa le dipendenze del progetto, se serve.
+pub fn install(root: &Path, modules: &[Module]) -> Option<RunConfiguration> {
+    let is_install = |command: &str| {
+        ["npm install", "pnpm install", "yarn install", "bun install"].contains(&command)
+            || command == "uv sync"
+            || command.contains("-m pip install -r ")
+    };
+    let mut found = commands(root, modules).into_iter();
+    found.find(|found| is_install(&found.command))
 }
 
 /// Un tipo di `.devme` che non esiste.
@@ -262,11 +273,11 @@ fn has_any(folder: &Path, names: &[&str]) -> bool {
 }
 
 /// Un file assente vale come vuoto.
-fn read(path: PathBuf) -> String {
+pub fn read(path: PathBuf) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-fn read_json(path: &Path) -> Value {
+pub fn read_json(path: &Path) -> Value {
     fs::read_to_string(path)
         .ok()
         .and_then(|json| serde_json::from_str(&json).ok())

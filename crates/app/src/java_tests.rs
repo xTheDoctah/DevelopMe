@@ -63,21 +63,19 @@ impl Project {
             }),
             ..RunConfiguration::default()
         };
-        let found = debug_adapter::find(&self.root, &configuration, &Sdks::system(), folders);
-        let found = found.unwrap();
-        let (client, incoming) = Client::open(&found.link).unwrap();
-        let mut session = Session {
-            client,
-            incoming,
-            events: Vec::new(),
-            output: String::new(),
-            launched: None,
-        };
-        session.ask("initialize", json!({}));
-        session.launched = Some(session.client.request("launch", found.launch));
-        session.wait("initialized");
-        session
+        Session::start(&self.root, &configuration, folders)
     }
+}
+
+/// Avvia `configuration` e controlla che si fermi alla riga di `source` che contiene `mark`.
+pub fn stops_at(root: &Path, configuration: &RunConfiguration, source: &Path, mark: &str) {
+    let mut session = Session::start(root, configuration, &[]);
+    let line = line_of(&fs::read_to_string(source).unwrap(), mark);
+    session.breakpoints(source, &[(line, "")]);
+    session.go();
+    let (reason, _, found) = session.stopped();
+    assert_eq!((reason.as_str(), found), ("breakpoint", line));
+    session.close();
 }
 
 struct Session {
@@ -89,6 +87,23 @@ struct Session {
 }
 
 impl Session {
+    fn start(root: &Path, configuration: &RunConfiguration, folders: &[PathBuf]) -> Self {
+        let found = debug_adapter::find(root, configuration, &Sdks::system(), folders);
+        let found = found.unwrap();
+        let (client, incoming) = Client::open(&found.link).unwrap();
+        let mut session = Self {
+            client,
+            incoming,
+            events: Vec::new(),
+            output: String::new(),
+            launched: None,
+        };
+        session.ask("initialize", json!({}));
+        session.launched = Some(session.client.request("launch", found.launch));
+        session.wait("initialized");
+        session
+    }
+
     fn pump<T>(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> Option<T>) -> T {
         let start = Instant::now();
         loop {

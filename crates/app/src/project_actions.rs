@@ -9,26 +9,33 @@ use crate::{
     context_menu::MenuItem,
     detect,
     docks::PROJECT,
-    new_project::{self, NewProjectEvent},
+    new_project::{NewProject as NewProjectView, NewProjectEvent, Tools},
     project::{self, ProjectFile},
     workspace::Workspace,
 };
 
 impl Workspace {
     pub fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
+        // Riaprirla fermerebbe la creazione in corso.
+        if (self.new_project.as_ref()).is_some_and(|(view, _)| view.read(cx).is_creating()) {
+            return;
+        }
         let near = self.neighbour_project(cx);
+        let tools = Tools::new(self.sdks.clone(), self.formatters.clone(), cx);
         self.close_overlays(window, cx);
-        let view = cx.new(|cx| new_project::NewProject::new(near.as_deref(), cx));
+        let view = cx.new(|cx| NewProjectView::new(near.as_deref(), tools, window, cx));
         window.focus(&view.focus_handle(cx), cx);
         let subscription = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &NewProjectEvent, window, cx| {
+                this.new_project = None;
                 this.close_overlays(window, cx);
                 let NewProjectEvent::Created {
                     root,
                     main,
                     warning,
+                    install,
                 } = event
                 else {
                     return;
@@ -41,10 +48,21 @@ impl Workspace {
                     Some(warning) => this.show(warning.clone(), true, cx),
                     None => this.show("Progetto creato", false, cx),
                 }
+                if *install {
+                    this.install_dependencies(root, window, cx);
+                }
             },
         );
         self.new_project = Some((view, subscription));
         cx.notify();
+    }
+
+    /// Avvia nel pannello Esecuzione il comando che installa le dipendenze di un progetto nuovo.
+    fn install_dependencies(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let modules = ProjectFile::load(root).unwrap_or_default().modules;
+        if let Some(install) = detect::install(root, &modules) {
+            self.launch(&install, root, window, cx);
+        }
     }
 
     /// Apre una cartella come progetto. Se non ha il file `.devme`, riconosce gli

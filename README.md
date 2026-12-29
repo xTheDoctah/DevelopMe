@@ -36,10 +36,42 @@ repository viene da [`gh`](https://cli.github.com) e [`glab`](https://docs.gitla
 esegui una volta `gh auth login` o `glab auth login`. Fucina non conserva password né token: scrive nella
 configurazione del progetto scaricato che per quel sito git li chieda a `gh` o `glab`.
 
-File, Nuovo progetto crea una cartella con i file per cominciare: vuoto, Java da solo o con
-Maven o Gradle, JavaScript, TypeScript, Angular, Python con pip, uv, Poetry, Pipenv, PDM, Hatch o
-conda, Rust. File, Apri progetto apre una cartella esistente.
-Le due voci sono anche nel menu del nome del progetto, in alto.
+File, Nuovo progetto crea un progetto partendo da un generatore o da un modello, e lo apre; File, Apri
+progetto apre una cartella esistente. Le due voci sono anche nel menu del nome del progetto, in alto.
+
+### Nuovo progetto
+
+A sinistra si sceglie da cosa partire, a destra le opzioni. Tab e shift+Tab passano da un controllo
+all'altro e all'elenco, le frecce cambiano una scelta, lo spazio un interruttore, Invio crea, Esc annulla o
+chiude.
+
+| Generatore | Cosa si sceglie | Cosa serve |
+|---|---|---|
+| Spring Boot | Maven o Gradle (Groovy o Kotlin), linguaggio, versione di Spring Boot e di Java, jar o war, gruppo, artefatto, package, dipendenze | la rete |
+| Angular | fogli di stile, routing, SSR, file per i test | la rete e Node |
+| React, Vue, Svelte | con [Vite](https://vite.dev): il framework, o nessuno, e TypeScript o JavaScript | la rete e Node |
+| Inclusi | vuoto, Java da solo o con Maven o Gradle, JavaScript, TypeScript, un'app Angular minima, Python con pip, FastAPI, uv, Poetry, Pipenv, PDM, Hatch o conda, Rust | niente per crearli |
+| I miei modelli | cartelle salvate da te | niente |
+
+Per Spring Boot versioni, opzioni e dipendenze si leggono da [start.spring.io](https://start.spring.io), con
+`curl`, quando scegli il generatore. Le dipendenze si cercano scrivendo; quelle che non funzionano con la
+versione scelta sono spente e dicono quale serve. Al servizio arrivano solo i valori che vedi nella
+finestra, tranne la posizione. La versione di Java proposta è, se possibile, una già installata.
+
+Angular e Vite si creano con i loro programmi ufficiali, `@angular/cli` e `create-vite`, che `npx` scarica
+nella versione attuale. La finestra mostra il comando prima di eseguirlo e, mentre lavora, ciò che scrive.
+Le dipendenze si installano dopo, nel pannello Esecuzione, se lasci la spunta.
+
+La finestra non scrive mai in una cartella che contiene già qualcosa. Se la rete manca, il servizio rifiuta o
+annulli, dice perché, conserva ciò che hai scritto e non lascia file a metà.
+
+"Salva una cartella…" copia una cartella tra i tuoi modelli, in `templates` nella cartella delle
+impostazioni, senza i file ignorati da git, i collegamenti e cartelle come `node_modules` e `target`. Si può
+indicare un nome da sostituire: nei percorsi e nei file di testo, dove è una parola intera, ogni nuovo
+progetto ci mette il proprio, in minuscolo e con i trattini, come `mio-progetto`. Per questo non va bene
+per i package di Java.
+
+### Il file `.devme`
 
 Il file `.devme`, nella cartella del progetto, ne contiene la configurazione e si può condividere
 con git. Se manca, Apri progetto riconosce gli strumenti usati e lo crea:
@@ -328,6 +360,11 @@ che fanno parte della stessa sessione: hanno gli stessi breakpoint e Ferma li ch
 
 ### Configurazioni di debug
 
+Alcuni comandi riconosciuti nel progetto si possono già esaminare, senza configurare nulla: l'avvio di
+Spring Boot in Java, la classe principale scritta in `pom.xml` o `build.gradle`, un file `.java` da solo,
+`main.py` e `app.py`, gli script `node file.js` e i server di `ng serve` e `vite`. Per gli altri serve una
+configurazione.
+
 Il debugger non passa dalla shell e non usa il comando della configurazione: nella finestra delle
 configurazioni, alla voce Debug, si scelgono Python, Programma nativo, Java, Node o Browser, il
 programma, relativo alla cartella della configurazione, e gli argomenti, uno per riga. In `.devme`:
@@ -369,8 +406,8 @@ campi ed elementi degli array, non quelli delle collezioni.
 
 Con il tipo Browser si esamina una pagina in un browser: i breakpoint si mettono nei `.ts`, prima o dopo
 aver caricato la pagina, e restano validi quando la si ricarica. I messaggi della console vanno nel
-pannello Debug. Per i progetti Angular la configurazione che avvia `ng serve` è già pronta, con la porta
-scritta in `angular.json` o nello script.
+pannello Debug. Per i progetti Angular e Vite la configurazione che avvia `ng serve` o `vite` è già pronta,
+con la porta scritta in `angular.json`, in `vite.config` o nello script.
 
     "debug": {"type": "browser", "program": "http://localhost:4200", "arguments": []}
 
