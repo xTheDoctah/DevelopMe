@@ -96,33 +96,43 @@ impl LocalHistory {
 
     /// Un salvataggio normale.
     pub fn saved(&self, path: &Path, text: &str) -> io::Result<()> {
-        self.record_at(path, text, "Salvato", true, now())
+        self.record_at(path, text, "Salvato", true, now()).map(drop)
     }
 
     /// Un momento da ritrovare: resta una versione a sé.
     pub fn record(&self, path: &Path, text: &str, label: &str) -> io::Result<()> {
-        self.record_at(path, text, label, false, now())
+        self.record_at(path, text, label, false, now()).map(drop)
     }
 
-    /// Come [`Self::record`], leggendo il file dal disco. Se non è testo, lo salta.
-    pub fn record_file(&self, path: &Path, label: &str) -> io::Result<()> {
-        if fs::metadata(path).is_ok_and(|found| found.len() > MAX_FILE as u64) {
-            return Ok(());
-        }
-        match Document::open(path) {
-            Ok(document) => self.record(path, &document.text(), label),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::NotFound
-                ) =>
-            {
-                Ok(())
-            }
+    /// Come [`Self::record`], leggendo il file dal disco. Falso se lo salta perché non è testo o è
+    /// troppo grande. Se non c'è, non c'è nemmeno nulla da perdere.
+    pub fn record_file(&self, path: &Path, label: &str) -> io::Result<bool> {
+        match Self::text_of(path) {
+            Ok(Some(text)) => self.record_at(path, &text, label, false, now()),
+            Ok(None) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
         }
     }
 
+    /// Se [`Self::record_file`] ora conserverebbe il file.
+    pub fn can_record(path: &Path) -> bool {
+        matches!(Self::text_of(path), Ok(Some(_)))
+    }
+
+    /// Il testo di un file sul disco, se si può conservare.
+    fn text_of(path: &Path) -> io::Result<Option<String>> {
+        if fs::metadata(path)?.len() > MAX_FILE as u64 {
+            return Ok(None);
+        }
+        match Document::open(path) {
+            Ok(document) => Ok(Some(document.text())),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Falso se il testo è troppo grande.
     fn record_at(
         &self,
         path: &Path,
@@ -130,9 +140,9 @@ impl LocalHistory {
         label: &str,
         routine: bool,
         time: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if text.len() > MAX_FILE {
-            return Ok(());
+            return Ok(false);
         }
         let folder = self.folder(path);
         // Due percorsi con la stessa impronta: vince l'ultimo.
@@ -144,7 +154,7 @@ impl LocalHistory {
         if let Some(last) = &last
             && fs::read_to_string(Self::copy(&folder, last.id)).is_ok_and(|old| old == text)
         {
-            return Ok(());
+            return Ok(true);
         }
         self.create_folder(&folder)?;
         let mut removed = Vec::new();
@@ -181,7 +191,7 @@ impl LocalHistory {
         for id in removed {
             fs::remove_file(Self::copy(&folder, id)).ok();
         }
-        Ok(())
+        Ok(true)
     }
 
     fn create_folder(&self, folder: &Path) -> io::Result<()> {
@@ -306,6 +316,28 @@ mod tests {
             .unwrap();
         save("5", 73_000);
         assert_eq!(texts(&history, path), ["5", "4", "3", "2", "0"]);
+    }
+
+    #[test]
+    fn it_says_which_files_it_keeps() {
+        let (directory, history) = history();
+        let path = directory.path().join("a");
+        let largest = vec![b'x'; MAX_FILE];
+        for (bytes, kept) in [
+            (&b"testo"[..], true),
+            (&b"\xff\xfe"[..], false),
+            (&largest, true),
+            (&[&largest[..], b"x"].concat(), false),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(LocalHistory::can_record(&path), kept);
+            assert_eq!(history.record_file(&path, "x").unwrap(), kept);
+        }
+        assert_eq!(history.versions(&path).len(), 2);
+        // Un file sparito non perde nulla; uno che non si legge è un errore.
+        fs::remove_file(&path).unwrap();
+        assert!(history.record_file(&path, "x").unwrap());
+        assert!(history.record_file(directory.path(), "x").is_err());
     }
 
     #[test]

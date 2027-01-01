@@ -38,7 +38,7 @@ use crate::{
     icons::{self, icon},
     js_debug,
     languages::Languages,
-    local_history::LocalHistory,
+    local_history::{LocalHistory, MAX_FILE},
     menu_bar,
     merge_view::MergeView,
     new_project::NewProject as NewProjectView,
@@ -513,13 +513,12 @@ impl Workspace {
     }
 
     pub fn tab_with_path(&self, path: &Path, cx: &App) -> Option<usize> {
-        self.tabs.iter().position(|tab| {
-            tab.editor
-                .read(cx)
-                .document
-                .path()
-                .is_some_and(|open| same_file(open, path))
-        })
+        let with = |is_it: &dyn Fn(&Path) -> bool| {
+            let mut tabs = self.tabs.iter();
+            tabs.position(|tab| tab.editor.read(cx).document.path().is_some_and(is_it))
+        };
+        // Per lo stesso percorso il disco non serve.
+        with(&|open| open == path).or_else(|| with(&|open| same_file(open, path)))
     }
 
     // --- File ---
@@ -650,8 +649,9 @@ impl Workspace {
     }
 
     /// Chiede una volta sola se sovrascrivere i file di `editors` cambiati sul disco, e prima
-    /// di rispondere di sì ne conserva la versione nella cronologia locale. Risponde `false`
-    /// se l'utente annulla, o se c'è già un'altra domanda aperta: allora non si salva nulla.
+    /// di rispondere di sì ne conserva la versione nella cronologia locale. Se una che aveva
+    /// promesso di conservare non si conserva, lo dice e chiede di nuovo. Risponde `false` se
+    /// l'utente annulla, o se c'è già un'altra domanda aperta: allora non si salva nulla.
     fn confirm_overwrite(
         &mut self,
         editors: Vec<Entity<Editor>>,
@@ -674,14 +674,19 @@ impl Workspace {
             1 => ("Sovrascrivere il file cambiato sul disco?", "è cambiato"),
             _ => ("Sovrascrivere i file cambiati sul disco?", "sono cambiati"),
         };
-        let kept = match cx.global::<Settings>().preferences().local_history {
-            true => " La versione che c'è ora sul disco resta nella cronologia locale.",
-            false => " La versione che c'è ora sul disco andrà persa.",
-        };
+        let paths = changed.iter().filter_map(|editor| {
+            let document = &editor.read(cx).document;
+            document.path().map(Path::to_owned)
+        });
+        let paths: Vec<_> = paths.collect();
+        let has_history = cx.global::<Settings>().preferences().local_history;
+        let (kept, lost): (Vec<_>, Vec<_>) =
+            (paths.into_iter()).partition(|path| has_history && LocalHistory::can_record(path));
         let detail = format!(
             "{} {what} fuori dall'editor dopo l'ultima lettura: salvando, quelle modifiche si \
-             perdono.{kept}",
-            names.join(", ")
+             perdono. {}",
+            names.join(", "),
+            fate(&kept, &lost, has_history)
         );
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -694,22 +699,57 @@ impl Workspace {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            this.update(cx, |this, cx| {
-                this.prompting = false;
-                if !matches!(answer, Ok(0)) {
-                    return false;
+            let confirmed = matches!(answer.await, Ok(0));
+            let again = this.update_in(cx, |this, window, cx| {
+                let problems = match confirmed {
+                    true => this.record_overwritten(&kept),
+                    false => Vec::new(),
+                };
+                if problems.is_empty() {
+                    this.prompting = false;
+                    return None;
                 }
-                let paths = changed.iter().filter_map(|editor| {
-                    let document = &editor.read(cx).document;
-                    document.path().map(Path::to_owned)
-                });
-                let paths: Vec<_> = paths.collect();
-                this.record_files(&paths, "Prima di sovrascrivere", cx);
-                true
-            })
-            .unwrap_or(false)
+                let detail = format!(
+                    "La cronologia locale non ha conservato {}. Se sovrascrivi, ciò che c'è ora \
+                     sul disco andrà perso.",
+                    problems.join(", ")
+                );
+                Some(window.prompt(
+                    PromptLevel::Warning,
+                    "Sovrascrivere senza conservare la versione sul disco?",
+                    Some(&detail),
+                    &[
+                        PromptButton::Ok("Sovrascrivi comunque".into()),
+                        PromptButton::Cancel("Annulla".into()),
+                    ],
+                    cx,
+                ))
+            });
+            match again {
+                Ok(None) => confirmed,
+                Ok(Some(answer)) => {
+                    let confirmed = matches!(answer.await, Ok(0));
+                    this.update(cx, |this, _| this.prompting = false).ok();
+                    confirmed
+                }
+                Err(_) => false,
+            }
         })
+    }
+
+    /// Conserva i file che si stanno per sovrascrivere. Restituisce quelli che non ci stanno,
+    /// con il motivo.
+    fn record_overwritten(&self, paths: &[PathBuf]) -> Vec<String> {
+        let problems = paths.iter().filter_map(|path| {
+            let reason = match self.history.record_file(path, "Prima di sovrascrivere") {
+                Ok(true) => return None,
+                // È cambiato ancora mentre si decideva.
+                Ok(false) => "ora non è testo o è troppo grande".to_owned(),
+                Err(error) => error.to_string(),
+            };
+            Some(format!("{} ({reason})", file_name(path)))
+        });
+        problems.collect()
     }
 
     fn save_unasked(
@@ -2543,6 +2583,36 @@ fn breadcrumbs(path: &Path, project: Option<&Path>) -> String {
 
 fn is_modified(editor: &Entity<Editor>, cx: &App) -> bool {
     editor.read(cx).document.is_modified()
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Cosa ne sarà delle versioni sul disco dei file che si sovrascrivono.
+fn fate(kept: &[PathBuf], lost: &[PathBuf], has_history: bool) -> String {
+    let names = |paths: &[PathBuf]| {
+        let names: Vec<_> = paths.iter().map(|path| file_name(path)).collect();
+        names.join(", ")
+    };
+    let why = format!(
+        "la cronologia locale conserva solo file di testo leggibili, fino a {} MB",
+        MAX_FILE / 1024 / 1024
+    );
+    match (kept, lost) {
+        ([], [_]) if !has_history => "La versione che c'è ora sul disco andrà persa.".into(),
+        ([], _) if !has_history => "Le versioni che ci sono ora sul disco andranno perse.".into(),
+        ([_], []) => "La versione che c'è ora sul disco resta nella cronologia locale.".into(),
+        (_, []) => "Le versioni che ci sono ora sul disco restano nella cronologia locale.".into(),
+        ([], [_]) => format!("La versione che c'è ora sul disco andrà persa: {why}."),
+        ([], _) => format!("Le versioni che ci sono ora sul disco andranno perse: {why}."),
+        _ => format!(
+            "Di ciò che c'è ora sul disco resta nella cronologia locale {}; andrà perso {}: {why}.",
+            names(kept),
+            names(lost)
+        ),
+    }
 }
 
 fn name_of(document: &Document) -> String {

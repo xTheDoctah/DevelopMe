@@ -945,6 +945,34 @@ fn virtual_threads_can_be_stopped() {
     assert_eq!(session.finish(), "5\n|0");
 }
 
+/// Più di quanto Linux accetti in un argomento, con nomi da scrivere tra virgolette.
+#[test]
+#[ignore = "serve un JDK 11 o successivo"]
+fn a_huge_classpath_is_read_from_a_file() {
+    let code = "package it; public class Main { public static void main(String[] a) {\n\
+        System.out.println(a[0] + Main.class.getResource(\"/segno.txt\").getPath().length() + \
+        System.getProperty(\"java.class.path\").length()); // QUI\n} }\n";
+    let strange = "librerie \"è\" \\n #1 'x'";
+    let sign = format!("{strange}/segno.txt");
+    let project = Project::new(&[("src/it/Main.java", code), (&sign, "")]);
+    project.run("javac", &["-g", "-d", "out", "src/it/Main.java"]);
+    let mut classpath = vec!["out"];
+    classpath.extend(vec![strange; 5000]);
+    let mut session = project.start("it.Main", &classpath);
+    session.breakpoints(&project.root.join("src/it/Main.java"), &[(2, "")]);
+    session.go();
+    let (reason, thread, line) = session.stopped();
+    assert_eq!((reason.as_str(), line), ("breakpoint", 2));
+    let value = session.evaluate(thread, "a[0]").unwrap();
+    assert!(value.contains("due parole"), "{value}");
+    session.resume("continue", thread);
+    let output = session.finish();
+    assert!(
+        output.starts_with("due parole") && output.ends_with("|0"),
+        "{output}"
+    );
+}
+
 #[test]
 #[ignore = "serve un JDK 11 o successivo"]
 fn failures_before_the_start_are_reported() {

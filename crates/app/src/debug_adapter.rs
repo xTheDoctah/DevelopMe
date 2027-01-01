@@ -53,7 +53,7 @@ print('\\n' + ('missing' if found is None else 'package' if found == 'package' e
 pub enum Link {
     /// Un programma da avviare, su stdin e stdout.
     Program(Process),
-    /// Un server da avviare, che scrive su quale porta ascolta.
+    /// Un server da avviare, che scrive dove ascolta.
     /// Il profilo del browser, se ne avvia uno, si cancella con lui.
     Server(Process, Option<Arc<Profile>>),
     /// Quello di [`crate::java_debug`], che gira dentro Fucina.
@@ -515,13 +515,8 @@ impl Target<'_> {
         }
         // Il server resta fuori dal progetto, che potrebbe cambiarne il comportamento.
         let home = server.parent().unwrap_or(&self.directory);
-        let arguments = [
-            "-e",
-            js_debug::START,
-            &server.display().to_string(),
-            "0",
-            "127.0.0.1",
-        ];
+        // Dove ascoltare lo aggiunge `debug_server`.
+        let arguments = ["-e", js_debug::START, &server.display().to_string()];
         let process = self.process(&node, &arguments, home);
         Ok((node, version.to_owned(), process))
     }
@@ -1115,7 +1110,7 @@ mod tests {
             assert!(matches!(found.link, Link::Server(_, None)));
             assert_eq!(Path::new(&found.process().program), programs.join("node"));
             let last = &found.process().arguments[2..];
-            assert_eq!(last, [&server.display().to_string(), "0", "127.0.0.1"]);
+            assert_eq!(last, [server.display().to_string()]);
             let launch = found.launch;
             assert_eq!(launch["program"], json!(root.join("web/main.js")));
             assert_eq!(launch["args"], json!(["due parole", "$x"]));

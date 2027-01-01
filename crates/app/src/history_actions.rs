@@ -64,7 +64,7 @@ impl Workspace {
         let result = files
             .iter()
             .take(MAX_RECORDED)
-            .try_for_each(|file| self.history.record_file(file, label));
+            .try_for_each(|file| self.history.record_file(file, label).map(drop));
         self.report_history(result, cx);
     }
 
