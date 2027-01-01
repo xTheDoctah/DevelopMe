@@ -103,6 +103,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Solo per leggere la chiave pubblica scritta nel programma.
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          sparse-checkout: crates/app/src/updater.rs
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -123,9 +129,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # La chiave privata Ed25519 in PEM. Senza, la release esce non firmata.
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
+          grep -q '^const SIGNING_KEY: &str = "[0-9a-fA-F]*";$' source/crates/app/src/updater.rs
+          public=$(sed -n 's/^const SIGNING_KEY: &str = "\([0-9a-fA-F]*\)";$/\1/p' source/crates/app/src/updater.rs)
           cd dist
           sha256sum -- * > SHA256SUMS
+          # Dopo l'elenco, che non deve contenere la sua firma.
+          if [ -n "$UPDATE_SIGNING_KEY" ]; then
+            key=$(mktemp)
+            printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+            openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig
+            rm -f "$key"
+          fi
+          # Il programma con una chiave rifiuta le release senza la firma di quella chiave:
+          # pubblicarne una così lascerebbe tutti senza aggiornamenti.
+          if [ -n "$public" ]; then
+            if [ ! -f SHA256SUMS.sig ]; then
+              echo "::error::Il programma controlla la firma, ma manca il secret UPDATE_SIGNING_KEY"
+              exit 1
+            fi
+            perl -e 'print pack("H*", shift)' "302a300506032b6570032100$public" > "$RUNNER_TEMP/public.der"
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/public.der" -keyform DER \
+              -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+          fi
           # Rieseguendo solo macOS, il suo pacchetto si aggiunge alla release già uscita.
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" --clobber -- *

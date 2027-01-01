@@ -214,6 +214,97 @@ fn save_all_writes_every_open_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn saving_over_a_file_changed_by_others_asks_first(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let paths = ["a.txt", "b.txt"].map(|name| project.path().join(name));
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    for path in &paths {
+        fs::write(path, "x").unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_path(path, false, window, cx)
+        });
+        cx.simulate_input("!");
+    }
+    // Intanto un altro programma li riscrive tutti e due.
+    let read = |path: &std::path::PathBuf| fs::read_to_string(path).unwrap();
+    for path in &paths {
+        fs::write(path, "altro").unwrap();
+    }
+    let untouched = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "una domanda sola");
+        assert_eq!(paths.each_ref().map(read), ["altro", "altro"]);
+        let modified = workspace.read_with(cx, |workspace, cx| {
+            let mut editors = workspace.all_editors().into_iter();
+            editors.all(|editor| editor.read(cx).document.is_modified())
+        });
+        assert!(modified);
+    };
+
+    // «Salva» non ha una scorciatoia.
+    let save = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.save_by_hand(false, window, cx)
+        })
+    };
+    save(cx);
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        detail.contains("b.txt") && !detail.contains("a.txt"),
+        "{detail}"
+    );
+    assert!(detail.contains("cronologia locale"), "{detail}");
+    cx.simulate_prompt_answer("Annulla");
+    untouched(cx);
+
+    // Salva tutto chiede una volta per tutti, e annullando non ne scrive nessuno.
+    press("file.save-all", cx);
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains("a.txt, b.txt"), "{detail}");
+    cx.simulate_prompt_answer("Annulla");
+    untouched(cx);
+
+    // Anche salvando alla chiusura: annullare lascia aperta la scheda.
+    press("file.close", cx);
+    cx.simulate_prompt_answer("Salva");
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("b.txt"));
+    cx.simulate_prompt_answer("Annulla");
+    untouched(cx);
+    assert_eq!(tabs(&workspace, cx), 2);
+
+    // Il salvataggio automatico continua a non sovrascrivere.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_quietly(window, cx)
+    });
+    untouched(cx);
+
+    press("file.save-all", cx);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Sovrascrivi");
+    cx.run_until_parked();
+    assert_eq!(paths.each_ref().map(read), ["!x", "!x"]);
+    // Ciò che c'era sul disco si ritrova nella cronologia locale.
+    workspace.read_with(cx, |workspace, _| {
+        for path in &paths {
+            let versions = workspace.history.versions(path);
+            let kept = versions
+                .iter()
+                .find(|version| version.label == "Prima di sovrascrivere");
+            let kept = kept.unwrap_or_else(|| panic!("{versions:?}"));
+            assert_eq!(workspace.history.read(path, kept.id).unwrap(), "altro");
+        }
+    });
+    // Ora il file è quello dell'editor: non c'è più niente da chiedere.
+    cx.simulate_input("?");
+    save(cx);
+    assert_eq!(read(&paths[1]), "!?x");
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
 fn project_tree_opens_files_and_session_is_restored(cx: &mut TestAppContext) {
     let (config, project) = (temporary(), temporary());
     fs::create_dir_all(project.path().join("src")).unwrap();
@@ -442,7 +533,12 @@ fn autosave_waits_for_a_pause_and_respects_other_programs(cx: &mut TestAppContex
     cx.simulate_input("c");
     wait(3, cx);
     assert_eq!(read(), "altri\n");
+    // E a mano solo dopo una conferma.
     press("file.save-all", cx);
+    cx.run_until_parked();
+    assert_eq!(read(), "altri\n");
+    cx.simulate_prompt_answer("Sovrascrivi");
+    cx.run_until_parked();
     assert_eq!(read(), "abc\n");
     cx.simulate_input("d");
     wait(3, cx);

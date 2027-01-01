@@ -263,6 +263,10 @@ impl Workspace {
                 editor.changed(window, cx);
             });
         }
+        // Se intanto un altro programma l'ha cambiato, anche quella versione resta.
+        if path.exists() && editor.read(cx).document.changed_on_disk() {
+            self.record_files(&[path.to_owned()], label, cx);
+        }
         self.store(&editor, path, window, cx)?;
         if let Some((tree, _)) = &self.tree {
             tree.update(cx, |tree, cx| tree.reveal(path, cx));

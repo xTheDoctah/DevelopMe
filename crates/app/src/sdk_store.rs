@@ -218,6 +218,20 @@ mod local {
 
 // --- Archivi ---
 
+/// Il programma che apre gli archivi. Su Windows quello del sistema, con il suo percorso: un
+/// altro `tar` trovato prima nel `PATH`, come quello di Git, legge `C:` come il nome di un
+/// computer e non apre gli zip.
+pub fn tar() -> PathBuf {
+    let system = std::env::var_os("SystemRoot").filter(|_| cfg!(windows));
+    system_tar(system.as_deref().map(Path::new))
+}
+
+fn system_tar(windows: Option<&Path>) -> PathBuf {
+    let own = windows.map(|root| root.join("System32").join("tar.exe"));
+    // Prima di Windows 10 non c'è: resta quello che si trova.
+    (own.filter(|program| program.is_file())).unwrap_or_else(|| "tar".into())
+}
+
 /// Se il nome di una voce resta nella cartella in cui si estrae, su qualunque sistema.
 fn stays_inside(name: &str) -> bool {
     let mut parts = name.split(['/', '\\']);
@@ -231,8 +245,9 @@ fn stays_inside(name: &str) -> bool {
 pub fn extract(control: &Control, archive: &Path, folder: &Path) -> Result<PathBuf, String> {
     let explain = |error: io::Error| error.to_string();
     // Anche Windows ha `tar`, e il suo apre pure gli zip.
+    let program = tar().display().to_string();
     let tar = |arguments: &[&str]| Process {
-        program: "tar".into(),
+        program: program.clone(),
         arguments: arguments.iter().map(|&text| text.to_owned()).collect(),
         directory: folder.to_owned(),
         ..Process::default()
@@ -485,6 +500,20 @@ mod tests {
         for name in ["/etc/x", "../x", "a/../../x", "C:\\x", "a\\..\\x", "\\x"] {
             assert!(!stays_inside(name), "{name}");
         }
+    }
+
+    #[test]
+    fn windows_opens_archives_with_its_own_program() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        assert_eq!(system_tar(None), PathBuf::from("tar"));
+        assert_eq!(system_tar(Some(root)), PathBuf::from("tar"), "non c'è");
+        let own = root.join("System32").join("tar.exe");
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, "").unwrap();
+        assert_eq!(system_tar(Some(root)), own);
+        #[cfg(not(windows))]
+        assert_eq!(tar(), PathBuf::from("tar"));
     }
 
     #[test]

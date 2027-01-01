@@ -174,6 +174,7 @@ fn main() {
             cx.new(|cx| {
                 let mut workspace = Workspace::new(path, plugins, window, cx);
                 workspace.watch_updates(window, cx);
+                workspace.sdks.detect_system_node();
                 workspace
             })
         });

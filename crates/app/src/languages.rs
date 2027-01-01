@@ -614,8 +614,9 @@ impl Workspace {
 
     // --- Consenso ---
 
-    /// Un server esegue programmi che stanno nel progetto: prima serve il permesso.
-    fn ask_trust(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Un server esegue programmi che stanno nel progetto, e così il suo formattatore: prima
+    /// serve il permesso.
+    pub fn ask_trust(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.languages.asked.contains(&root) {
             return;
         }
@@ -633,8 +634,9 @@ impl Workspace {
                     PromptLevel::Warning,
                     &format!("Analizzare il codice di «{name}»?"),
                     Some(
-                        "Serve per vedere errori e suggerimenti di TypeScript. Esegue programmi \
-                         che stanno nella cartella del progetto: attivala solo se ti fidi di chi \
+                        "Serve per vedere errori e suggerimenti di TypeScript e per usare il \
+                         formattatore e i plugin installati nel progetto. Esegue programmi che \
+                         stanno nella cartella del progetto: attivala solo se ti fidi di chi \
                          l'ha scritto.",
                     ),
                     &[
