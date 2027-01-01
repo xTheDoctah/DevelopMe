@@ -191,6 +191,15 @@ Prettier, `ruff` e `black` si cercano prima nel progetto (`node_modules/.bin`, `
 sistema. Fucina non scarica nulla: se il programma manca, dice quale serve. Prettier usa la versione di
 Node del progetto.
 
+I programmi che stanno nel progetto si eseguono solo se ti fidi del progetto: è la stessa scelta
+dell'[analisi del codice](#analisi-del-codice), e si cambia con «Attiva o disattiva l'analisi del
+codice», nel menu Modifica. Senza fiducia si usa il formattatore di sistema, e l'editor lo dice; se
+c'è solo quello del progetto non formatta. Non formatta nemmeno quando la configurazione del progetto
+farebbe eseguire codice suo al programma di sistema: una configurazione di Prettier scritta in
+JavaScript o che nomina plugin o un'altra configurazione da caricare, o un `rust-toolchain.toml` con
+`path`. La prima volta Fucina chiede se fidarsi. I file fuori dal progetto aperto si formattano solo
+con i programmi di sistema.
+
 Il programma riceve il testo dell'editor, anche se non è salvato, e il file sul disco non cambia finché
 non salvi. Il risultato si annulla in un passo. Se il programma dà un errore, non finisce in 10 secondi
 o intanto scrivi, il testo resta com'è.
@@ -206,6 +215,11 @@ I file si salvano da soli dopo due secondi di pausa, quando lasci la finestra, p
 dei plugin e alla chiusura. Se un altro programma ha cambiato il file, l'editor avvisa e non lo
 sovrascrive: decidi tu salvando a mano. I documenti senza nome non si salvano da soli. Si spegne
 da Impostazioni, Generale.
+
+Anche salvando a mano, se il file sul disco è cambiato dopo l'ultima lettura Fucina chiede prima
+di sovrascriverlo, una volta sola per tutti i file di «Salva tutto» o di una chiusura. Se confermi,
+la versione che c'era sul disco resta nella [cronologia locale](#cronologia-locale); se annulli non
+si scrive niente, il documento resta modificato e la chiusura si ferma.
 
 ## Git
 
@@ -294,7 +308,10 @@ Esegui, Versione di Java, di Node o di npm sceglie quella del progetto. Vale la 
 3. la predefinita;
 4. ciò che c'è nel sistema.
 
-Se una versione richiesta manca, l'editor propone di scaricarla invece di usarne un'altra.
+Se una versione richiesta manca, l'editor propone di scaricarla invece di usarne un'altra. Il Node
+del sistema, quello che si trova nel `PATH`, conta come installato quando è la versione richiesta.
+`lts/*` e i nomi delle serie, come `lts/iron`, si capiscono anche senza nvm: fino a Node 24 dal
+nome, per le versioni successive vale come LTS ogni numero pari, anche nei mesi in cui non lo è ancora.
 
 | Cosa si scarica | Da dove | Dove va |
 |---|---|---|
@@ -590,7 +607,8 @@ Il lavoro lo fa un server del linguaggio, che Fucina cerca ma non include:
 
 Il server esegue programmi che stanno nella cartella del progetto, quindi la prima volta Fucina
 chiede il permesso. La scelta resta nella tua cartella di configurazione, non nel progetto, e si
-cambia con «Attiva o disattiva l'analisi del codice», nel menu Modifica.
+cambia con «Attiva o disattiva l'analisi del codice», nel menu Modifica. Vale anche per il
+[formattatore](#formattazione) installato nel progetto.
 
 Se cambi file fuori dall'editor, per esempio con `git` o `npm install`, i risultati possono restare
 indietro: usa «Riavvia l'analisi del codice». I file oltre 2 MB non vengono analizzati.
@@ -677,7 +695,8 @@ configurazione del sistema (`~/.config` su Linux).
 
 All'avvio e una volta al giorno Fucina chiede a GitHub se c'è una nuova versione. All'avvio propone
 subito di installarla; altrimenti, o se scegli «Più tardi», lo dice nella barra di stato, dove basta
-un clic. Se accetti scarica il pacchetto adatto, ne controlla l'impronta, prova che
+un clic. Se accetti scarica il pacchetto adatto, ne controlla l'impronta e, se le release sono
+[firmate](#firma-delle-release), la firma, prova che
 si avvii e solo allora sostituisce il programma. Si usa dal riavvio successivo. Dove Fucina è stata
 installata da `.deb` o `.rpm` il sistema chiede la password.
 
@@ -696,6 +715,26 @@ I pacchetti si creano su GitHub, con il workflow «Release»:
 Escono `.deb`, `.rpm` e `.tar.gz` per Linux x64, un installer e uno `.zip` per Windows x64, un
 `.dmg` per Mac Apple Silicon e Intel. Non sono firmati con un certificato: alla prima apertura
 Windows e macOS avvisano.
+
+### Firma delle release
+
+L'impronta in `SHA256SUMS` scopre un pacchetto rovinato, non uno sostituito da chi riesce a
+scrivere nella release. Per questo l'elenco si può firmare con una chiave Ed25519: la parte
+privata resta in un secret di GitHub, quella pubblica sta nel programma, che senza una firma
+giusta non installa niente. Finché la chiave non c'è tutto funziona come prima, senza firma.
+Per attivarla, in quest'ordine:
+
+1. crea la chiave, fuori dal repository, e conservane una copia al sicuro:
+   `openssl genpkey -algorithm ed25519 -out fucina-firma.pem`;
+2. in GitHub, Settings, Secrets and variables, Actions, crea il secret `UPDATE_SIGNING_KEY` con
+   tutto il contenuto di `fucina-firma.pem`. Da qui le release escono con `SHA256SUMS.sig`;
+3. scrivi la parte pubblica in `SIGNING_KEY`, in `crates/app/src/updater.rs`. Sono le 64 cifre di
+   `openssl pkey -in fucina-firma.pem -pubout -outform DER | tail -c 32 | xxd -p -c 32`.
+
+Le versioni uscite con la chiave accettano solo release firmate con quella: il workflow si ferma
+prima di pubblicare se il secret manca o non corrisponde. Chi ha una versione precedente continua
+ad aggiornarsi senza controllare la firma. Se perdi la chiave privata, chi ha già la pubblica deve
+scaricare a mano una versione con la chiave nuova.
 
 ## Struttura
 

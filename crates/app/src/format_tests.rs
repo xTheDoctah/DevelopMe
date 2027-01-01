@@ -34,6 +34,12 @@ fn wait_message(workspace: &Entity<Workspace>, wanted: &str, cx: &mut VisualTest
     });
 }
 
+/// I test usano un Prettier che sta nel progetto: si esegue solo se ci si fida.
+fn trust(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let root = workspace.read_with(cx, |workspace, cx| workspace.project(cx).unwrap());
+    cx.update(|_, cx| cx.global::<Settings>().trust(&root, true).unwrap());
+}
+
 fn open_file(workspace: &Entity<Workspace>, path: &Path, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_path(path, false, window, cx)
@@ -53,6 +59,7 @@ fn formatting_is_one_undo_step_and_never_touches_the_file(cx: &mut TestAppContex
         r#"echo "$@" > argomenti; awk '{ if (/u/) $0 = "  " $0; printf "%s\r\n", $0 }'"#,
     );
     let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    trust(&workspace, cx);
     open_file(&workspace, &path, cx);
     cx.simulate_keystrokes("down down");
     cx.simulate_input("x");
@@ -96,6 +103,7 @@ fn failures_change_nothing_and_say_why(cx: &mut TestAppContext) {
         "echo '[error] riga 3: manca }' >&2; echo rotto; exit 2",
     );
     let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    trust(&workspace, cx);
     // Nessun formattatore di sistema.
     workspace.update(cx, |workspace, _| workspace.formatters.clear());
     open_file(&workspace, &root.join("a.css"), cx);
@@ -128,6 +136,7 @@ fn a_document_changed_meanwhile_is_left_alone(cx: &mut TestAppContext) {
     fs::write(&path, "a").unwrap();
     fake(project.path(), "echo formattato");
     let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    trust(&workspace, cx);
     open_file(&workspace, &path, cx);
     // Il risultato arriva solo dopo questo passo, quando il testo è già un altro.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -150,6 +159,7 @@ fn formatting_on_save_never_stops_the_save(cx: &mut TestAppContext) {
     fs::write(&path, "a\n").unwrap();
     fake(root, "sed 's/^/# /'");
     let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    trust(&workspace, cx);
     cx.update(|_, cx| {
         let settings = cx.global_mut::<Settings>();
         assert!(!settings.preferences().format_on_save);
@@ -197,6 +207,7 @@ fn the_view_stays_on_the_same_lines(cx: &mut TestAppContext) {
     // Dieci righe in più in cima.
     fake(project.path(), "seq 10; cat");
     let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    trust(&workspace, cx);
     open_file(&workspace, &path, cx);
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
@@ -218,6 +229,55 @@ fn the_view_stays_on_the_same_lines(cx: &mut TestAppContext) {
     wait_until(cx, |cx| text(&workspace, cx).lines().count() == 520);
 }
 
+#[gpui::test]
+fn the_formatter_of_the_project_waits_for_trust(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (config, project) = (temporary(), temporary());
+    let root = project.path();
+    let path = root.join("a.css");
+    fs::write(&path, "a\n").unwrap();
+    fake(root, "echo formattato");
+    let (workspace, cx) = open(Some(root), all_plugins(), &config, cx);
+    workspace.update(cx, |workspace, _| workspace.formatters.clear());
+    open_file(&workspace, &path, cx);
+    press("edit.format", cx);
+    wait_message(&workspace, "prettier c'è solo nel progetto", cx);
+    let shown = workspace.read_with(cx, |workspace, _| workspace.message_text().unwrap());
+    assert!(
+        shown.contains("Attiva o disattiva l'analisi del codice"),
+        "{shown}"
+    );
+    assert_eq!(text(&workspace, cx), "a\n");
+    // Chi non ha ancora scelto riceve la domanda, una volta sola.
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Non per questo progetto");
+    cx.run_until_parked();
+    press("edit.format", cx);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(text(&workspace, cx), "a\n");
+
+    // Salvare formattando non lo esegue, ma salva e dice perché.
+    cx.update(|_, cx| {
+        let settings = cx.global_mut::<Settings>();
+        (settings.change(|preferences| preferences.format_on_save = true)).unwrap();
+    });
+    cx.simulate_input("x");
+    press("file.save-all", cx);
+    wait_message(
+        &workspace,
+        "Salvato senza formattare: prettier c'è solo",
+        cx,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xa\n");
+
+    trust(&workspace, cx);
+    press("edit.format", cx);
+    wait_message(&workspace, "Formattato", cx);
+    assert_eq!(text(&workspace, cx), "formattato\n");
+}
+
 fn request(root: &Path, text: &str) -> Request {
     Request {
         path: root.join("a.css"),
@@ -225,6 +285,7 @@ fn request(root: &Path, text: &str) -> Request {
         text: text.into(),
         selection: None,
         sdks: Sdks::system(),
+        trusted: true,
         folders: Vec::new(),
         time_limit: Duration::from_secs(1),
     }

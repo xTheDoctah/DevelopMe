@@ -174,6 +174,7 @@ pub fn sdks(folder: &Path, site: &Site) -> Sdks {
         js_debug: folder.join("js-debug"),
         own: folder.join("fucina"),
         sites: Sites::local(&site.address),
+        system_node: Default::default(),
     }
 }
 
@@ -785,6 +786,7 @@ mod real_sdks {
             js_debug: folder.join("js-debug"),
             own: folder.join("fucina"),
             sites: Sites::default(),
+            system_node: Default::default(),
         }
     }
 

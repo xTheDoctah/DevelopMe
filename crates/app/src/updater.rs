@@ -9,6 +9,7 @@ use std::{
 };
 
 use developme_plugin_api::Process;
+use ed25519_dalek::{Signature, VerifyingKey};
 use gpui::{AppContext, Context, PromptButton, PromptLevel, Window};
 use serde_json::Value;
 
@@ -16,7 +17,7 @@ use crate::{
     clone_project::find_program,
     commands::CheckUpdates,
     process::{self, Limited},
-    sdk,
+    sdk, sdk_store,
     settings::Settings,
     workspace::Workspace,
 };
@@ -24,6 +25,13 @@ use crate::{
 const REPOSITORY: &str = "xTheDoctah/DevelopMe";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const CHECKSUMS: &str = "SHA256SUMS";
+/// La firma Ed25519 di [`CHECKSUMS`], 64 byte così come sono.
+const SIGNATURE: &str = "SHA256SUMS.sig";
+/// La chiave pubblica Ed25519 di chi pubblica le release, in 64 cifre esadecimali. Vuota, le
+/// release non sono firmate e di un pacchetto si controlla solo che sia arrivato intero. Con
+/// una chiave, senza una firma giusta non si installa niente: prima di scriverla qui serve il
+/// secret `UPDATE_SIGNING_KEY` in `.github/workflows/release.yml`. I passi sono nel README.
+const SIGNING_KEY: &str = "";
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(20 * 60);
 
@@ -221,7 +229,10 @@ fn file_name(place: &Place, version: &str) -> Option<String> {
 
 // --- Scaricare ---
 
-fn download(release: &Release, name: &str, folder: &Path) -> Result<(), String> {
+const UNSIGNED: &str = "la release non è firmata: non la installo";
+
+/// Con `signed` scarica anche la firma, che dev'esserci.
+fn download(release: &Release, name: &str, folder: &Path, signed: bool) -> Result<(), String> {
     let tag = format!("v{}", release.version);
     let into = folder.display().to_string();
     if let Some(gh) = &release.with_account {
@@ -238,9 +249,17 @@ fn download(release: &Release, name: &str, folder: &Path) -> Result<(), String> 
             "--dir",
             &into,
         ];
+        let signature = ["--pattern", SIGNATURE];
+        let arguments = arguments.iter().chain(signature.iter().filter(|_| signed));
+        let arguments: Vec<&str> = arguments.copied().collect();
         return finish(gh, &arguments, DOWNLOAD_LIMIT).map(drop);
     }
-    for name in [name, CHECKSUMS] {
+    // Prima di scaricare il resto.
+    if signed && !release.files.iter().any(|(file, _)| file == SIGNATURE) {
+        return Err(UNSIGNED.into());
+    }
+    let names = [name, CHECKSUMS, SIGNATURE];
+    for name in names.into_iter().take(if signed { 3 } else { 2 }) {
         let found = release.files.iter().find(|(file, _)| file == name);
         let (_, url) = found.ok_or_else(|| format!("nella release manca {name}"))?;
         let output = folder.join(name).display().to_string();
@@ -273,6 +292,33 @@ fn verify(folder: &Path, name: &str) -> Result<(), String> {
         true => Ok(()),
         false => Err("il file scaricato è rovinato".into()),
     }
+}
+
+/// La chiave scritta in [`SIGNING_KEY`]. `None` se non ce n'è una.
+fn signing_key(text: &str) -> Result<Option<VerifyingKey>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let wrong = || "la chiave con cui controllare la firma non è valida".to_owned();
+    let digits = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+    let bytes: Option<Vec<u8>> = text.as_bytes().chunks(2).map(digits).collect();
+    let bytes: [u8; 32] = (bytes.and_then(|bytes| bytes.try_into().ok())).ok_or_else(wrong)?;
+    let key = VerifyingKey::from_bytes(&bytes).map_err(|_| wrong())?;
+    // Una chiave debole accetterebbe firme fatte da chiunque.
+    (!key.is_weak()).then_some(Some(key)).ok_or_else(wrong)
+}
+
+/// Scopre un elenco delle impronte che non viene da chi pubblica Fucina: chi può cambiare i file
+/// di una release può cambiare anche l'elenco, ma non firmarlo. Senza chiave non controlla.
+fn verify_signature(folder: &Path, key: &str) -> Result<(), String> {
+    let Some(key) = signing_key(key)? else {
+        return Ok(());
+    };
+    let list = fs::read(folder.join(CHECKSUMS)).map_err(|error| error.to_string())?;
+    let signature = fs::read(folder.join(SIGNATURE)).map_err(|_| UNSIGNED.to_owned())?;
+    let wrong = |_| "la firma della release non è quella di Fucina: non la installo".to_owned();
+    let signature = Signature::from_slice(&signature).map_err(wrong)?;
+    key.verify_strict(&list, &signature).map_err(wrong)
 }
 
 // --- Sostituire ---
@@ -320,7 +366,7 @@ fn install(place: &Place, package: &Path, folder: &Path, version: &str) -> Resul
     match place {
         Place::Program(program) => {
             let into = folder.display().to_string();
-            finish(Path::new("tar"), &["-xf", &from, "-C", &into], slow)?;
+            finish(&sdk_store::tar(), &["-xf", &from, "-C", &into], slow)?;
             let inside = match cfg!(windows) {
                 true => folder.join("fucina.exe"),
                 false => folder.join(format!("fucina-{version}-linux-x64/usr/bin/fucina")),
@@ -391,7 +437,9 @@ fn update(release: &Release, program: &Path) -> Result<(), String> {
     let folder = cache.join(format!("developme/aggiornamento-{}", std::process::id()));
     remove(&folder);
     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let result = download(release, &name, &folder)
+    let signed = !SIGNING_KEY.is_empty();
+    let result = download(release, &name, &folder, signed)
+        .and_then(|()| verify_signature(&folder, SIGNING_KEY))
         .and_then(|()| verify(&folder, &name))
         .and_then(|()| install(&place, &folder.join(&name), &folder, &release.version));
     remove(&folder);
@@ -665,6 +713,102 @@ mod tests {
         assert!(verify(folder, "a.zip").is_err());
         list(format!("{}  a.zip\n", "0".repeat(64)));
         assert!(verify(folder, "a.zip").is_err());
+    }
+
+    /// Una chiave fatta per la prova, da un seme fisso: non firma nessuna release.
+    fn test_key(seed: u8) -> (ed25519_dalek::SigningKey, String) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let public = key.verifying_key().to_bytes();
+        let public = public.iter().map(|byte| format!("{byte:02x}"));
+        (key, public.collect())
+    }
+
+    #[test]
+    fn with_a_key_only_signed_lists_are_trusted() {
+        use ed25519_dalek::Signer;
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let right = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let list = format!("{right}  a.zip\n");
+        fs::write(folder.join("a.zip"), "abc").unwrap();
+        fs::write(folder.join(CHECKSUMS), &list).unwrap();
+        let (key, public) = test_key(7);
+        let sign =
+            |text: &str| fs::write(folder.join(SIGNATURE), key.sign(text.as_bytes()).to_bytes());
+        let both =
+            |public: &str| verify_signature(folder, public).and_then(|()| verify(folder, "a.zip"));
+
+        // Senza chiave vale come prima, con o senza firma.
+        assert_eq!(both(""), Ok(()));
+        // Con la chiave la firma deve esserci.
+        assert_eq!(both(&public), Err(UNSIGNED.into()));
+        sign(&list).unwrap();
+        assert_eq!(both(&public), Ok(()));
+        assert_eq!(both(""), Ok(()));
+
+        // Chi cambia il pacchetto deve cambiare anche l'elenco, e la firma non vale più.
+        fs::write(folder.join("a.zip"), "abd").unwrap();
+        assert!(both(&public).is_err());
+        let other = sdk::checksum(&folder.join("a.zip")).unwrap();
+        fs::write(folder.join(CHECKSUMS), format!("{other}  a.zip\n")).unwrap();
+        assert_eq!(
+            verify(folder, "a.zip"),
+            Ok(()),
+            "l'impronta da sola non basta"
+        );
+        assert!(both(&public).unwrap_err().contains("firma"));
+        // Nemmeno la firma di un altro, o una firma a pezzi.
+        let (stranger, _) = test_key(8);
+        let list = fs::read(folder.join(CHECKSUMS)).unwrap();
+        fs::write(folder.join(SIGNATURE), stranger.sign(&list).to_bytes()).unwrap();
+        assert!(both(&public).unwrap_err().contains("firma"));
+        fs::write(folder.join(SIGNATURE), "corta").unwrap();
+        assert!(both(&public).unwrap_err().contains("firma"));
+        // Una chiave scritta male non lascia passare niente.
+        for wrong in ["zz", &public[..62], &"0".repeat(64), &format!("{public}00")] {
+            assert!(verify_signature(folder, wrong).is_err(), "{wrong}");
+        }
+    }
+
+    /// La firma è quella di `openssl pkeyutl -sign -rawin`, che usa la release: qui con la
+    /// seconda prova dell'RFC 8032.
+    #[test]
+    fn signatures_are_plain_ed25519() {
+        let folder = tempfile::tempdir().unwrap();
+        let public = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+        let signature = "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+                         085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00";
+        let bytes = |text: &str| -> Vec<u8> {
+            let pairs = text.as_bytes().chunks(2);
+            let byte = |pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+            pairs.map(byte).collect()
+        };
+        fs::write(folder.path().join(CHECKSUMS), [0x72]).unwrap();
+        fs::write(folder.path().join(SIGNATURE), bytes(signature)).unwrap();
+        assert_eq!(verify_signature(folder.path(), public), Ok(()));
+        fs::write(folder.path().join(CHECKSUMS), [0x73]).unwrap();
+        assert!(verify_signature(folder.path(), public).is_err());
+    }
+
+    /// Una chiave sbagliata nel programma bloccherebbe ogni aggiornamento.
+    #[test]
+    fn the_built_in_key_is_absent_or_sound() {
+        assert!(signing_key(SIGNING_KEY).is_ok());
+    }
+
+    #[test]
+    fn unsigned_releases_are_not_even_downloaded() {
+        let folder = tempfile::tempdir().unwrap();
+        // Indirizzi a cui non risponde nessuno: se li chiedesse, l'errore sarebbe di curl.
+        let file = |name: &str| (name.to_owned(), format!("https://localhost:1/{name}"));
+        let release = Release {
+            version: "9.0.0".into(),
+            files: vec![file("a.zip"), file(CHECKSUMS)],
+            with_account: None,
+        };
+        let asked = download(&release, "a.zip", folder.path(), true);
+        assert_eq!(asked, Err(UNSIGNED.into()));
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
     #[test]

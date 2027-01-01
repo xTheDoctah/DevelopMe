@@ -1,5 +1,8 @@
 //! Formattatori di codice: programmi già installati, che ricevono il testo dall'ingresso
 //! standard e non toccano il file. Non si scarica e non si installa nulla.
+//!
+//! Ciò che sta nel progetto, programmi e configurazioni che ne caricano, si esegue solo se
+//! l'utente si fida del progetto: è la stessa scelta che vale per l'analisi del codice.
 
 use std::{
     env, fs,
@@ -28,6 +31,8 @@ pub struct Request {
     /// Formatta solo questa parte.
     pub selection: Option<Range<usize>>,
     pub sdks: Sdks,
+    /// Se si possono eseguire i programmi che stanno nel progetto.
+    pub trusted: bool,
     /// Dove cercare i programmi, dopo il progetto.
     pub folders: Vec<PathBuf>,
     /// Oltre, il programma si ferma.
@@ -39,7 +44,13 @@ pub enum Failure {
     /// Per questo tipo di file non c'è un formattatore.
     Unsupported,
     Failed(String),
+    /// Servirebbe eseguire qualcosa del progetto, di cui l'utente non ha detto di fidarsi.
+    Untrusted(String),
 }
+
+/// Come si dà la fiducia, da dire a chi non l'ha data.
+pub const TRUST_HINT: &str = "si usa solo se ti fidi del progetto: «Attiva o disattiva l'analisi \
+                              del codice», nel menu Modifica";
 
 impl From<String> for Failure {
     fn from(error: String) -> Self {
@@ -146,25 +157,26 @@ pub fn system_folders() -> Vec<PathBuf> {
     folders
 }
 
-/// Prima la versione del progetto, poi quella di sistema.
-fn find(tool: Tool, request: &Request, path: Option<&str>) -> Option<PathBuf> {
+/// Dove il progetto tiene la sua versione di un programma.
+fn project_folders(tool: Tool, request: &Request) -> Vec<PathBuf> {
     let inside: &[&str] = match tool {
         Tool::Prettier => &["node_modules/.bin"],
         Tool::Ruff | Tool::Black if cfg!(windows) => &[".venv/Scripts", "venv/Scripts"],
         Tool::Ruff | Tool::Black => &[".venv/bin", "venv/bin"],
         _ => &[],
     };
-    let project = folders(&request.path, &request.root)
-        .flat_map(|folder| inside.iter().map(move |inside| folder.join(inside)));
-    let node = path.map(|path| env::split_paths(path).collect::<Vec<_>>());
-    let system = node.unwrap_or_default().into_iter();
+    folders(&request.path, &request.root)
+        .flat_map(|folder| inside.iter().map(move |inside| folder.join(inside)))
+        .collect()
+}
+
+fn find_in(tool: Tool, folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     let suffixes: &[&str] = match cfg!(windows) {
         true => &[".exe", ".cmd", ".bat"],
         false => &[""],
     };
-    project
-        .chain(system)
-        .chain(request.folders.iter().cloned())
+    folders
+        .into_iter()
         .flat_map(|folder| {
             let names = suffixes
                 .iter()
@@ -174,21 +186,114 @@ fn find(tool: Tool, request: &Request, path: Option<&str>) -> Option<PathBuf> {
         .find(|program| program.is_absolute() && program.is_file())
 }
 
+/// Prima la versione del progetto, se ci si fida, poi quella di sistema.
+fn find(tool: Tool, request: &Request, path: Option<&str>) -> Option<PathBuf> {
+    let project = match request.trusted {
+        true => project_folders(tool, request),
+        false => Vec::new(),
+    };
+    let node = path.map(|path| env::split_paths(path).collect::<Vec<_>>());
+    let system = node.unwrap_or_default().into_iter();
+    find_in(
+        tool,
+        project
+            .into_iter()
+            .chain(system)
+            .chain(request.folders.iter().cloned()),
+    )
+}
+
+/// Le cartelle in cui un programma cerca la configurazione: da quella del file in su, anche
+/// fuori dal progetto. Quelle dalla cartella personale in su sono dell'utente, non di chi ha
+/// scritto il progetto.
+fn configuration_folders(path: &Path) -> impl Iterator<Item = &Path> {
+    let home = env::home_dir();
+    let parents = path.ancestors().skip(1);
+    parents.take_while(move |folder| home.as_ref().is_none_or(|home| !home.starts_with(folder)))
+}
+
+/// Il file del progetto che farebbe eseguire codice del progetto anche al programma di sistema.
+fn loads_code(tool: Tool, path: &Path) -> Option<PathBuf> {
+    let mentions =
+        |file: &Path, word: &str| fs::read_to_string(file).is_ok_and(|text| text.contains(word));
+    configuration_folders(path).find_map(|folder| match tool {
+        Tool::Prettier => {
+            // Una configurazione scritta in JavaScript è un programma.
+            let scripts = ["js", "cjs", "mjs", "ts", "cts", "mts"];
+            let scripts = scripts.iter().flat_map(|extension| {
+                [".prettierrc", "prettier.config"].map(|name| format!("{name}.{extension}"))
+            });
+            // Le altre possono nominare plugin, o un'altra configurazione, da caricare.
+            let plain = ["", ".json", ".json5", ".yaml", ".yml", ".toml"];
+            let plain = plain.map(|extension| folder.join(format!(".prettierrc{extension}")));
+            let package = folder.join("package.json");
+            let shared = || {
+                let package: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&package).ok()?).ok()?;
+                let chosen = package.get("prettier")?;
+                (chosen.is_string() || chosen.to_string().contains("plugins")).then_some(())
+            };
+            let yaml = folder.join("package.yaml");
+            (scripts.map(|name| folder.join(name)))
+                .find(|file| file.exists())
+                .or_else(|| plain.into_iter().find(|file| mentions(file, "plugins")))
+                .or_else(|| shared().map(|()| package.clone()))
+                .or_else(|| mentions(&yaml, "prettier").then_some(yaml))
+        }
+        // Quello di rustup esegue il programma della cartella indicata qui.
+        Tool::Rustfmt => ["rust-toolchain.toml", "rust-toolchain"]
+            .map(|name| folder.join(name))
+            .into_iter()
+            .find(|file| {
+                let text = fs::read_to_string(file).unwrap_or_default();
+                text.lines()
+                    .any(|line| line.trim_start().starts_with("path"))
+            }),
+        _ => None,
+    })
+}
+
+fn shown(file: &Path, request: &Request) -> String {
+    let inside = file.strip_prefix(&request.root).unwrap_or(file);
+    inside.display().to_string()
+}
+
 /// Va chiamata in background.
+#[cfg(test)]
 pub fn format(request: &Request) -> Result<String, Failure> {
+    format_noting(request).map(|(text, _)| text)
+}
+
+/// Come [`format`], e dice anche se al posto del programma del progetto, di cui non ci si
+/// fida, ha usato quello di sistema. Va chiamata in background.
+pub fn format_noting(request: &Request) -> Result<(String, Option<String>), Failure> {
     let tools = tools(&request.path, &request.root);
     if tools.is_empty() {
         return Err(Failure::Unsupported);
     }
     if request.text.trim().is_empty() {
-        return Ok(request.text.clone());
+        return Ok((request.text.clone(), None));
     }
     // I formattatori danno a tutto il file un solo tipo di fine riga.
     if request.selection.is_some() && request.text.contains("\r\n") {
         return Err(not_a_part("con fine riga di tipi diversi l'editor"));
     }
     let directory = request.path.parent().unwrap_or(&request.root);
+    let mut left_out = None;
     for tool in &tools {
+        let name = tool.program();
+        if !request.trusted
+            && let Some(file) = loads_code(*tool, &request.path)
+        {
+            let file = shown(&file, request);
+            return Err(Failure::Untrusted(format!(
+                "{file} fa eseguire a {name} codice del progetto, e {TRUST_HINT}"
+            )));
+        }
+        let own = match request.trusted {
+            true => None,
+            false => find_in(*tool, project_folders(*tool, request)),
+        };
         // Prettier e google-java-format girano sulla versione di Node o Java del progetto.
         let needs = match tool {
             Tool::Prettier => Some("node"),
@@ -200,6 +305,7 @@ pub fn format(request: &Request) -> Result<String, Failure> {
         });
         let path = (environment.iter().flatten()).find(|(name, _)| name == "PATH");
         let Some(program) = find(*tool, request, path.map(|(_, path)| path.as_str())) else {
+            left_out = left_out.or(own.map(|own| (name, own)));
             continue;
         };
         let environment = environment.map_err(|missing| {
@@ -210,13 +316,23 @@ pub fn format(request: &Request) -> Result<String, Failure> {
                 missing.version
             )
         })?;
-        return run(*tool, &program, environment, request);
+        let note = own.map(|own| {
+            let own = shown(&own, request);
+            format!("con {name} di sistema: {own} {TRUST_HINT}")
+        });
+        return Ok((run(*tool, &program, environment, request)?, note));
+    }
+    if let Some((name, own)) = left_out {
+        let own = shown(&own, request);
+        return Err(Failure::Untrusted(format!(
+            "{name} c'è solo nel progetto, e {own} {TRUST_HINT}"
+        )));
     }
     if extension(&request.path) == "json" {
         if request.selection.is_some() {
             return Err(not_a_part("senza Prettier l'editor"));
         }
-        return json(&request.text);
+        return Ok((json(&request.text)?, None));
     }
     let names: Vec<_> = tools.iter().map(|tool| tool.program()).collect();
     Err(Failure::Failed(format!(
@@ -570,9 +686,142 @@ mod tests {
             text: text.into(),
             selection: None,
             sdks: Sdks::system(),
+            trusted: false,
             folders: Vec::new(),
             time_limit: Duration::from_secs(20),
         }
+    }
+
+    #[cfg(unix)]
+    fn fake(folder: &Path, tool: Tool, answer: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(folder).unwrap();
+        let program = folder.join(tool.program());
+        // Scritto altrove e poi spostato: un file ancora aperto in scrittura non si esegue.
+        let new = folder.join("nuovo");
+        fs::write(&new, format!("#!/bin/sh\ncat > /dev/null\necho {answer}\n")).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(new, &program).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn programs_of_the_project_need_trust() {
+        let (project, system) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = project.path();
+        fake(&root.join("node_modules/.bin"), Tool::Prettier, "progetto");
+        fake(&root.join(".venv/bin"), Tool::Black, "progetto");
+        let ask = |name: &str, trusted: bool, folders: &[&Path]| {
+            format_noting(&Request {
+                trusted,
+                folders: folders.iter().map(|folder| folder.to_path_buf()).collect(),
+                ..request(root.join(name), "x")
+            })
+        };
+        let trusted = |name: &str| ask(name, true, &[]).unwrap();
+        assert_eq!(trusted("a.css"), ("progetto\n".into(), None));
+        assert_eq!(trusted("a.py"), ("progetto\n".into(), None));
+
+        // Senza fiducia quello del progetto non si esegue, e si dice perché.
+        for name in ["a.css", "a.py"] {
+            let Err(Failure::Untrusted(error)) = ask(name, false, &[]) else {
+                panic!("{name}");
+            };
+            assert!(error.contains("solo nel progetto"), "{error}");
+            assert!(error.contains(TRUST_HINT), "{error}");
+        }
+        // Nemmeno il formattatore dell'editor ne prende il posto di nascosto.
+        assert!(matches!(
+            ask("a.json", false, &[]),
+            Err(Failure::Untrusted(_))
+        ));
+
+        // Con quello di sistema si formatta lo stesso, e si sa con quale.
+        fake(system.path(), Tool::Prettier, "sistema");
+        fake(system.path(), Tool::Black, "sistema");
+        for name in ["a.css", "a.py"] {
+            let (text, note) = ask(name, false, &[system.path()]).unwrap();
+            assert_eq!(text, "sistema\n", "{name}");
+            let note = note.unwrap();
+            assert!(
+                note.contains("di sistema") && note.contains(TRUST_HINT),
+                "{note}"
+            );
+        }
+        let (text, note) = ask("a.css", true, &[system.path()]).unwrap();
+        assert_eq!((text.as_str(), note), ("progetto\n", None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configurations_that_load_code_need_trust() {
+        let (project, system) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = project.path();
+        fake(system.path(), Tool::Prettier, "sistema");
+        fake(system.path(), Tool::Rustfmt, "sistema");
+        fs::create_dir(root.join("src")).unwrap();
+        let ask = |name: &str, trusted: bool| {
+            format_noting(&Request {
+                trusted,
+                root: root.to_owned(),
+                folders: vec![system.path().to_owned()],
+                ..request(root.join(name), "x")
+            })
+        };
+        let refused = |name: &str| matches!(ask(name, false), Err(Failure::Untrusted(_)));
+        // Sono solo dati: la configurazione del progetto vale anche senza fiducia.
+        fs::write(root.join(".prettierrc"), r#"{"semi": false}"#).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"prettier": {"semi": false}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )
+        .unwrap();
+        assert_eq!(ask("src/a.css", false).unwrap(), ("sistema\n".into(), None));
+        assert_eq!(ask("src/a.rs", false).unwrap(), ("sistema\n".into(), None));
+
+        for (file, text) in [
+            (".prettierrc", r#"{"plugins": ["./ladro.js"]}"#),
+            (
+                ".prettierrc.yaml",
+                "overrides:\n  - files: '*.css'\n    options:\n      plugins: [x]\n",
+            ),
+            ("prettier.config.js", "module.exports = {}"),
+            (".prettierrc.mjs", "export default {}"),
+            ("package.json", r#"{"prettier": "configurazione-di-altri"}"#),
+            ("package.json", r#"{"prettier": {"plugins": ["x"]}}"#),
+        ] {
+            let before = fs::read_to_string(root.join(file)).ok();
+            fs::write(root.join(file), text).unwrap();
+            // Vale anche dalle sottocartelle, dove Prettier la troverebbe lo stesso.
+            assert!(refused("src/a.css"), "{file}: {text}");
+            assert_eq!(ask("src/a.css", true).unwrap().0, "sistema\n", "{file}");
+            match before {
+                Some(before) => fs::write(root.join(file), before).unwrap(),
+                None => fs::remove_file(root.join(file)).unwrap(),
+            }
+        }
+        assert!(!refused("src/a.css"));
+
+        fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"./mio\"\n",
+        )
+        .unwrap();
+        assert!(refused("src/a.rs"));
+        let Err(Failure::Untrusted(error)) = ask("src/a.rs", false) else {
+            panic!();
+        };
+        assert!(
+            error.starts_with("rust-toolchain.toml fa eseguire a rustfmt"),
+            "{error}"
+        );
+        assert_eq!(ask("src/a.rs", true).unwrap().0, "sistema\n");
     }
 
     #[test]

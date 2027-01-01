@@ -43,8 +43,10 @@ pub fn run(process: &Process) -> ProcessOutput {
     let execute = || -> io::Result<Output> {
         let mut child = command(process).spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
-            // Il programma può finire senza leggere tutto: conta il suo esito.
-            stdin.write_all(process.input.as_bytes()).ok();
+            // In un thread: un programma che scrive molto prima di aver letto tutto resterebbe
+            // fermo, e questo con lui. Può anche finire senza leggere: conta il suo esito.
+            let input = process.input.clone();
+            thread::spawn(move || stdin.write_all(input.as_bytes()).ok());
         }
         child.wait_with_output()
     };
@@ -514,6 +516,24 @@ mod tests {
             panic!("fermato");
         };
         assert_eq!(stdout.len(), long.len());
+    }
+
+    /// Più di quanto contenga un canale, in entrambi i versi: scrivendo tutto prima di leggere
+    /// non finirebbe mai.
+    #[cfg(unix)]
+    #[test]
+    fn long_input_and_output_do_not_wait_for_each_other() {
+        let (program, arguments) = shell("cat");
+        let long = "a".repeat(1_000_000);
+        let output = run(&Process {
+            program,
+            arguments,
+            directory: std::env::temp_dir(),
+            input: long.clone(),
+            ..Process::default()
+        });
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout.len(), long.len());
     }
 
     #[cfg(unix)]

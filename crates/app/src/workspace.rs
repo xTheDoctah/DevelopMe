@@ -603,8 +603,116 @@ impl Workspace {
         .detach();
     }
 
-    /// Restituisce `true` se il documento è stato scritto.
+    /// Restituisce `true` se il documento è stato scritto. Se intanto un altro programma ha
+    /// cambiato il file, prima chiede se sovrascriverlo.
     pub fn save(
+        &mut self,
+        editor: Entity<Editor>,
+        ask_path: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        // Con un nuovo nome, se il file c'è già lo chiede la finestra del sistema.
+        if ask_path
+            || self
+                .changed_by_others(std::slice::from_ref(&editor), cx)
+                .is_empty()
+        {
+            return self.save_unasked(editor, ask_path, window, cx);
+        }
+        let confirming = self.confirm_overwrite(vec![editor.clone()], window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if !confirming.await {
+                return false;
+            }
+            let saving = this.update_in(cx, |this, window, cx| {
+                // Intanto l'utente può aver chiuso la scheda.
+                match this.all_editors().contains(&editor) {
+                    true => this.save_unasked(editor, false, window, cx),
+                    false => Task::ready(false),
+                }
+            });
+            match saving {
+                Ok(saving) => saving.await,
+                Err(_) => false,
+            }
+        })
+    }
+
+    /// Tra questi, i documenti il cui file esiste ed è diverso da come l'editor l'ha letto o
+    /// scritto l'ultima volta: salvarli cancella il lavoro di un altro programma.
+    fn changed_by_others(&self, editors: &[Entity<Editor>], cx: &App) -> Vec<Entity<Editor>> {
+        let changed = |editor: &&Entity<Editor>| {
+            let document = &editor.read(cx).document;
+            document.path().is_some_and(Path::exists) && document.changed_on_disk()
+        };
+        editors.iter().filter(changed).cloned().collect()
+    }
+
+    /// Chiede una volta sola se sovrascrivere i file di `editors` cambiati sul disco, e prima
+    /// di rispondere di sì ne conserva la versione nella cronologia locale. Risponde `false`
+    /// se l'utente annulla, o se c'è già un'altra domanda aperta: allora non si salva nulla.
+    fn confirm_overwrite(
+        &mut self,
+        editors: Vec<Entity<Editor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let changed = self.changed_by_others(&editors, cx);
+        if changed.is_empty() {
+            return Task::ready(true);
+        }
+        if self.prompting {
+            return Task::ready(false);
+        }
+        self.prompting = true;
+        let names: Vec<_> = changed
+            .iter()
+            .map(|editor| name_of(&editor.read(cx).document))
+            .collect();
+        let (message, what) = match names.len() {
+            1 => ("Sovrascrivere il file cambiato sul disco?", "è cambiato"),
+            _ => ("Sovrascrivere i file cambiati sul disco?", "sono cambiati"),
+        };
+        let kept = match cx.global::<Settings>().preferences().local_history {
+            true => " La versione che c'è ora sul disco resta nella cronologia locale.",
+            false => " La versione che c'è ora sul disco andrà persa.",
+        };
+        let detail = format!(
+            "{} {what} fuori dall'editor dopo l'ultima lettura: salvando, quelle modifiche si \
+             perdono.{kept}",
+            names.join(", ")
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            message,
+            Some(&detail),
+            &[
+                PromptButton::Ok("Sovrascrivi".into()),
+                PromptButton::Cancel("Annulla".into()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.prompting = false;
+                if !matches!(answer, Ok(0)) {
+                    return false;
+                }
+                let paths = changed.iter().filter_map(|editor| {
+                    let document = &editor.read(cx).document;
+                    document.path().map(Path::to_owned)
+                });
+                let paths: Vec<_> = paths.collect();
+                this.record_files(&paths, "Prima di sovrascrivere", cx);
+                true
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    fn save_unasked(
         &mut self,
         editor: Entity<Editor>,
         ask_path: bool,
@@ -772,8 +880,29 @@ impl Workspace {
     }
 
     /// Salva ogni file modificato. Per i documenti senza percorso apre la finestra di
-    /// dialogo solo se sono nella scheda attiva.
-    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// dialogo solo se sono nella scheda attiva. Se tra i file ce ne sono di cambiati da altri
+    /// programmi lo chiede una volta per tutti: annullando non ne salva nessuno, e risponde
+    /// `false`.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let mut modified = self.all_editors();
+        modified.retain(|editor| is_modified(editor, cx));
+        if self.changed_by_others(&modified, cx).is_empty() {
+            self.save_all_unasked(window, cx);
+            return Task::ready(true);
+        }
+        let confirming = self.confirm_overwrite(modified, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let confirmed = confirming.await;
+            this.update_in(cx, |this, window, cx| match confirmed {
+                true => this.save_all_unasked(window, cx),
+                false => this.show("Salvataggio annullato: nessun file scritto", true, cx),
+            })
+            .ok();
+            confirmed
+        })
+    }
+
+    fn save_all_unasked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.tabs.iter().map(|tab| tab.editor.clone()).collect();
         let mut failures = Vec::new();
         for editor in editors {
@@ -789,7 +918,7 @@ impl Workspace {
                     }
                 }
                 None if editor == *self.editor() => {
-                    self.save(editor, false, window, cx).detach();
+                    self.save_unasked(editor, false, window, cx).detach();
                 }
                 None => {}
             }
@@ -841,9 +970,21 @@ impl Workspace {
             this.update(cx, |this, _| this.prompting = false).ok();
             match answer {
                 Ok(0) => {
+                    // Una domanda sola per tutti i file cambiati da altri: annullarla ferma tutto.
+                    let all = editors.clone();
+                    let confirming = this.update_in(cx, |this, window, cx| {
+                        this.confirm_overwrite(all, window, cx)
+                    });
+                    let Ok(confirming) = confirming else {
+                        return;
+                    };
+                    if !confirming.await {
+                        return;
+                    }
                     for editor in editors {
-                        let saving = this
-                            .update_in(cx, |this, window, cx| this.save(editor, false, window, cx));
+                        let saving = this.update_in(cx, |this, window, cx| {
+                            this.save_unasked(editor, false, window, cx)
+                        });
                         let Ok(saving) = saving else {
                             return;
                         };

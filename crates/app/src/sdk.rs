@@ -5,6 +5,7 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use developme_plugin_api::Process;
@@ -152,6 +153,9 @@ pub struct Missing {
     pub file: &'static str,
 }
 
+/// Quello che trovano le copie fatte da [`Sdks::system`].
+static SYSTEM_NODE: LazyLock<SystemNode> = LazyLock::new(SystemNode::default);
+
 /// Dove cercare. Nei test sono cartelle temporanee.
 #[derive(Debug, Clone)]
 pub struct Sdks {
@@ -164,6 +168,56 @@ pub struct Sdks {
     pub own: PathBuf,
     /// Da dove si scarica.
     pub sites: Sites,
+    /// Il Node del sistema, se lo si è già cercato.
+    pub system_node: SystemNode,
+}
+
+/// Il Node che si trova nel `PATH`, con il nome della sua serie LTS, vuoto se non lo è. Per
+/// saperlo bisogna eseguirlo: lo si cerca in background e qui resta ciò che si è trovato, così
+/// chi sceglie la versione di un progetto non aspetta. Le copie di [`Sdks`] lo condividono.
+#[derive(Debug, Clone, Default)]
+pub struct SystemNode(Arc<Mutex<Option<(Installed, String)>>>);
+
+impl SystemNode {
+    pub fn get(&self) -> Option<(Installed, String)> {
+        self.0.lock().ok()?.clone()
+    }
+
+    pub fn set(&self, found: Option<(Installed, String)>) {
+        if let Ok(mut known) = self.0.lock() {
+            *known = found;
+        }
+    }
+}
+
+/// I nomi delle serie LTS di Node, per chi non ha nvm a dirli. Le più nuove non ci sono: di
+/// quelle conta solo il numero pari.
+const LTS_LINES: [(u64, &str); 11] = [
+    (4, "argon"),
+    (6, "boron"),
+    (8, "carbon"),
+    (10, "dubnium"),
+    (12, "erbium"),
+    (14, "fermium"),
+    (16, "gallium"),
+    (18, "hydrogen"),
+    (20, "iron"),
+    (22, "jod"),
+    (24, "krypton"),
+];
+
+/// Se una versione di Node è della serie `line`, come si scrive dopo `lts/`: un nome o `*`
+/// per una qualunque. `name` è il nome che il programma dà alla sua serie, se lo si è chiesto;
+/// altrimenti si va per numero, e tra le pari l'ultima può non essere ancora LTS.
+fn is_lts(version: &str, name: Option<&str>, line: &str) -> bool {
+    let major = major(version);
+    let known = LTS_LINES.iter().find(|(number, _)| Some(*number) == major);
+    match (line, name) {
+        ("*", Some(name)) => !name.is_empty(),
+        ("*", None) => major.is_some_and(|major| major >= 4 && major % 2 == 0),
+        (line, Some(name)) if !name.is_empty() => name.eq_ignore_ascii_case(line),
+        (line, _) => known.is_some_and(|(_, name)| name.eq_ignore_ascii_case(line)),
+    }
 }
 
 /// Il nome del distributore, che nei JDK è quello della società.
@@ -279,7 +333,19 @@ impl Sdks {
             js_debug: js_debug::folder(),
             own: own_folder(),
             sites: Sites::default(),
+            // Nei test ognuno per sé: quello di chi li esegue non deve cambiarne l'esito.
+            system_node: match cfg!(test) {
+                true => SystemNode::default(),
+                false => SYSTEM_NODE.clone(),
+            },
         }
+    }
+
+    /// Cerca il Node del sistema senza far aspettare nessuno: una volta all'avvio, poi lo
+    /// aggiorna chi lo mostra.
+    pub fn detect_system_node(&self) {
+        let sdks = self.clone();
+        std::thread::spawn(move || sdks.system_version(Kind::Node));
     }
 
     // --- Le scelte per tutti i progetti ---
@@ -432,6 +498,22 @@ impl Sdks {
     /// Quella che il sistema userebbe da solo. Può eseguire il programma: va chiamata in
     /// background.
     pub fn system_version(&self, kind: Kind) -> Option<Installed> {
+        let found = self.find_system(kind);
+        if kind == Kind::Node {
+            let series = |node: &Installed| {
+                let program = node.home.join(kind.program());
+                node_series(&program).unwrap_or_default()
+            };
+            let found = found.clone().map(|node| {
+                let series = series(&node);
+                (node, series)
+            });
+            self.system_node.set(found);
+        }
+        found
+    }
+
+    fn find_system(&self, kind: Kind) -> Option<Installed> {
         let program = path_program(&kind.program())?;
         let real = fs::canonicalize(&program).ok()?;
         let source = "sistema".to_owned();
@@ -491,10 +573,26 @@ impl Sdks {
     }
 
     fn find_node(&self, version: &str, lenient: bool) -> Option<Installed> {
-        let installed = self.installed(Kind::Node);
-        match self.node_alias(version).as_str() {
-            "node" | "stable" | "latest" => installed.into_iter().next(),
-            version => find(&installed, version, lenient),
+        let mut installed = self.installed(Kind::Node).into_iter();
+        let version = self.node_alias(version);
+        match (version.as_str(), version.strip_prefix("lts/")) {
+            ("node" | "stable" | "latest", _) => installed.next(),
+            // Senza nvm nessuno dice quale versione sia: la più recente di quella serie.
+            (_, Some(line)) => installed.find(|sdk| is_lts(&sdk.version, None, line)),
+            (version, None) => find(installed.as_slice(), version, lenient),
+        }
+    }
+
+    /// Se il Node del sistema è quello che si chiede. Non lo esegue: vale l'ultima ricerca.
+    fn system_node_fits(&self, version: &str) -> bool {
+        let Some((node, series)) = self.system_node.get() else {
+            return false;
+        };
+        let version = self.node_alias(version);
+        match (version.as_str(), version.strip_prefix("lts/")) {
+            ("node" | "stable" | "latest", _) => true,
+            (_, Some(line)) => is_lts(&node.version, Some(&series), line),
+            (version, None) => find(&[node], version, false).is_some(),
         }
     }
 
@@ -514,7 +612,12 @@ impl Sdks {
         }
         let lenient = kind == Kind::Java || [crate::project::FILE, DEFAULT].contains(&file);
         let found = match kind {
-            Kind::Node => self.find_node(&version, lenient),
+            // Quello del sistema, se va bene, prima di uno soltanto simile: non c'è da scaricare.
+            Kind::Node => match self.find_node(&version, false) {
+                None if self.system_node_fits(&version) => return Ok(Used::System),
+                None if lenient => self.find_node(&version, true),
+                found => found,
+            },
             // npm si sceglie apposta: un'altra versione non va bene.
             Kind::Npm => find(&self.installed(kind), &version, false),
             Kind::Java => find(&self.installed(kind), &version, lenient),
@@ -677,6 +780,29 @@ fn node_version(program: &Path) -> Option<String> {
     let version = String::from_utf8(stdout).ok()?;
     let version = version.trim().strip_prefix('v')?;
     (numbers(version).len() >= 3 && is_plain(version)).then(|| version.to_owned())
+}
+
+/// Il nome della serie LTS di un programma `node`, vuoto se non lo è.
+fn node_series(program: &Path) -> Option<String> {
+    let output = process::run_for(
+        &Process {
+            program: program.display().to_string(),
+            arguments: vec!["-p".into(), "process.release.lts || ''".into()],
+            directory: env::temp_dir(),
+            ..Process::default()
+        },
+        std::time::Duration::from_secs(30),
+    );
+    let Ok(process::Limited::Finished {
+        success: true,
+        stdout,
+        ..
+    }) = output
+    else {
+        return None;
+    };
+    let name = String::from_utf8(stdout).ok()?.trim().to_owned();
+    name.chars().all(char::is_alphanumeric).then_some(name)
 }
 
 /// La versione in una cartella scelta dall'utente. Esegue `node`: va chiamata in background.
@@ -887,6 +1013,7 @@ mod tests {
             js_debug: root.join("js-debug"),
             own: root.join("fucina"),
             sites: Sites::default(),
+            system_node: SystemNode::default(),
         };
         for version in ["18.20.1", "20.9.0", "20.11.0"] {
             let folder = if cfg!(windows) { "" } else { "versions/node" };
@@ -932,6 +1059,63 @@ mod tests {
         let versions: Vec<_> = java.iter().map(|sdk| sdk.version.as_str()).collect();
         assert_eq!(versions, ["21.0.2", "17.0.9"], "un JRE non conta");
         assert_eq!(major("1.8.0_402"), Some(8));
+    }
+
+    #[test]
+    fn lts_lines_are_known_without_nvm() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdks = sdks(folder.path());
+        fs::remove_dir_all(sdks.nvm.join("alias")).unwrap();
+        let node = |version| Some(sdks.find_node(version, false)?.version);
+        assert_eq!(node("lts/*").as_deref(), Some("20.11.0"));
+        assert_eq!(node("lts/iron").as_deref(), Some("20.11.0"));
+        assert_eq!(node("lts/Hydrogen").as_deref(), Some("18.20.1"));
+        assert_eq!(node("lts/jod"), None);
+        assert_eq!(node("lts/nessuna"), None);
+        assert!(is_lts("22.1.0", Some("Jod"), "jod") && is_lts("22.1.0", Some("Jod"), "*"));
+        // Il programma sa della sua serie più di un elenco e più del numero.
+        assert!(is_lts("30.1.0", Some("Nuova"), "nuova"));
+        assert!(!is_lts("26.0.0", Some(""), "*") && is_lts("26.0.0", None, "*"));
+        assert!(!is_lts("23.1.0", None, "*") && !is_lts("22.1.0", Some("Jod"), "iron"));
+    }
+
+    #[test]
+    fn the_system_node_counts_when_it_fits() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdks = sdks(folder.path());
+        let root = folder.path().join("progetto");
+        let used = |version: &str| {
+            write(root.join(".nvmrc"), version);
+            sdks.used(Kind::Node, &ProjectFile::default(), &root, &root)
+        };
+        assert_eq!(used("22").unwrap_err().version, "22");
+        let system = Installed {
+            version: "22.3.0".into(),
+            source: "sistema".into(),
+            home: folder.path().join("bin"),
+        };
+        sdks.system_node.set(Some((system, "Jod".into())));
+        // Vale anche per le copie, che sono quelle che eseguono i programmi.
+        let sdks = sdks.clone();
+        for fits in ["22", "v22.3.0", "lts/jod", "lts/Jod"] {
+            assert_eq!(used(fits), Ok(Used::System), "{fits}");
+        }
+        assert!(
+            sdks.environment(&root, &root, "node a.js")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(used("22.4").unwrap_err().version, "22.4");
+        assert_eq!(used("lts/krypton").unwrap_err().version, "lts/krypton");
+        // Una installata che va bene viene prima, e prima di una soltanto simile quella del sistema.
+        assert!(matches!(used("20"), Ok(Used::Version(sdk)) if sdk.version == "20.11.0"));
+        write(root.join(".devme"), r#"{"node": "22.1.0"}"#);
+        let file = ProjectFile::load(&root).unwrap();
+        assert!(sdks.used(Kind::Node, &file, &root, &root).is_err());
+        write(root.join(".devme"), r#"{"node": "20.1.0"}"#);
+        let file = ProjectFile::load(&root).unwrap();
+        let near = sdks.used(Kind::Node, &file, &root, &root);
+        assert!(matches!(near, Ok(Used::Version(sdk)) if sdk.version == "20.11.0"));
     }
 
     #[test]
