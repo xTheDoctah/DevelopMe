@@ -4,6 +4,7 @@
 
 use std::{
     collections::BTreeMap,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -28,6 +29,8 @@ pub type Files = BTreeMap<PathBuf, Vec<Breakpoint>>;
 #[derive(Default)]
 pub struct Breakpoints {
     files: Files,
+    /// La cartella del progetto, come è stata aperta.
+    root: Option<PathBuf>,
     /// Diversi da quelli salvati.
     unsaved: bool,
 }
@@ -56,6 +59,14 @@ impl Breakpoints {
     /// Tutti, in ordine di file e di riga.
     pub fn files(&self) -> &Files {
         &self.files
+    }
+
+    /// Per riconoscere i file di cui parla un debugger.
+    pub fn spelling(&self) -> Spelling {
+        Spelling {
+            root: self.root.clone(),
+            files: self.files.keys().cloned().collect(),
+        }
     }
 
     /// Lo mette, o lo toglie se c'è già.
@@ -198,12 +209,61 @@ impl Breakpoints {
         }
     }
 
-    fn replace(&mut self, files: Files, cx: &mut Context<Self>) {
+    fn replace(&mut self, root: Option<PathBuf>, files: Files, cx: &mut Context<Self>) {
+        self.root = root;
         // Il file si può scrivere a mano.
         let files = files.into_iter().map(|(path, found)| (path, tidy(found)));
         self.files = files.filter(|(_, found)| !found.is_empty()).collect();
         self.unsaved = false;
         cx.notify();
+    }
+}
+
+/// Come l'editor scrive i percorsi dei file, che possono passare da un collegamento simbolico. I
+/// debugger spesso danno quello vero, e con quello l'editor aprirebbe un altro file, senza i
+/// breakpoint. Le schede aperte le riconosce già [`Workspace::tab_with_path`].
+pub struct Spelling {
+    root: Option<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl Spelling {
+    /// I percorsi da mostrare al posto di questi, `None` per quelli che non sono un file. Legge
+    /// il disco: va chiamata in background.
+    pub fn resolve(&self, paths: Vec<PathBuf>) -> BTreeMap<PathBuf, Option<PathBuf>> {
+        let root = self.root.as_deref();
+        let real_root = root.and_then(|root| fs::canonicalize(root).ok());
+        // Prima quelli nel progetto: lo stesso file può avere breakpoint anche con il nome vero.
+        let inside = |path: &&PathBuf| root.is_some_and(|root| path.starts_with(root));
+        let (first, last): (Vec<_>, Vec<_>) = self.files.iter().partition(inside);
+        let known = first.into_iter().chain(last);
+        let known: Vec<_> = known
+            .filter_map(|path| Some((fs::canonicalize(path).ok()?, path)))
+            .collect();
+        let resolve = |path: &Path| {
+            if !path.is_absolute() || !path.is_file() {
+                return None;
+            }
+            let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+            if let Some((_, known)) = known.iter().find(|(known, _)| *known == real) {
+                return Some((*known).clone());
+            }
+            let (Some(root), Some(real_root)) = (root, &real_root) else {
+                return Some(path.to_owned());
+            };
+            if path.starts_with(root) {
+                return Some(path.to_owned());
+            }
+            // Meglio com'è scritto: può passare da un collegamento dentro il progetto.
+            let inside = path.strip_prefix(real_root);
+            let inside = inside.or_else(|_| real.strip_prefix(real_root));
+            Some(inside.map_or_else(|_| path.to_owned(), |inside| root.join(inside)))
+        };
+        let mut found = BTreeMap::new();
+        for path in paths {
+            (found.entry(path)).or_insert_with_key(|path| resolve(path));
+        }
+        found
     }
 }
 
@@ -223,8 +283,9 @@ fn tidy(mut found: Vec<Breakpoint>) -> Vec<Breakpoint> {
 impl Workspace {
     /// Da chiamare quando si apre o si chiude un progetto.
     pub fn load_breakpoints(&mut self, cx: &mut Context<Self>) {
-        let files = match self.project(cx) {
-            Some(root) => cx.global::<Settings>().breakpoints(&root),
+        let root = self.project(cx);
+        let files = match &root {
+            Some(root) => cx.global::<Settings>().breakpoints(root),
             None => Ok(Files::new()),
         };
         let files = files.unwrap_or_else(|error| {
@@ -232,7 +293,7 @@ impl Workspace {
             Files::new()
         });
         self.breakpoints
-            .update(cx, |breakpoints, cx| breakpoints.replace(files, cx));
+            .update(cx, |breakpoints, cx| breakpoints.replace(root, files, cx));
     }
 
     /// Senza un progetto valgono solo finché l'editor è aperto.
@@ -282,5 +343,63 @@ impl Workspace {
     ) {
         let text = "I breakpoint si mettono solo nei file: salva prima il documento";
         self.show(text, true, cx);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn paths_of_a_debugger_are_written_like_in_the_editor() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(folder.path()).unwrap();
+        let (real, link) = (base.join("vera"), base.join("progetto"));
+        fs::create_dir_all(real.join("src")).unwrap();
+        for name in ["a.c", "src/b.c", "src/c.c"] {
+            fs::write(real.join(name), "").unwrap();
+        }
+        fs::write(base.join("fuori.c"), "").unwrap();
+        symlink(&real, &link).unwrap();
+        // Dentro il progetto, una cartella e un file con due nomi.
+        symlink(real.join("src"), real.join("altra")).unwrap();
+        symlink(base.join("fuori.c"), real.join("dentro.c")).unwrap();
+        let resolve = |root: Option<&PathBuf>, files: &[PathBuf], path: PathBuf| {
+            let spelling = Spelling {
+                root: root.cloned(),
+                files: files.to_vec(),
+            };
+            spelling.resolve(vec![path.clone()]).remove(&path).unwrap()
+        };
+        let root = Some(&link);
+        // Anche senza breakpoint nel file.
+        assert_eq!(resolve(root, &[], real.join("a.c")), Some(link.join("a.c")));
+        assert_eq!(resolve(root, &[], link.join("a.c")), Some(link.join("a.c")));
+        let other = link.join("altra/b.c");
+        assert_eq!(
+            resolve(root, &[], real.join("altra/b.c")),
+            Some(other.clone())
+        );
+        // Il nome con cui si è messo il breakpoint vince.
+        let known = [other.clone(), link.join("dentro.c")];
+        assert_eq!(resolve(root, &known, real.join("src/b.c")), Some(other));
+        let outside = base.join("fuori.c");
+        assert_eq!(
+            resolve(root, &known, outside.clone()),
+            Some(known[1].clone())
+        );
+        let both = [real.join("a.c"), link.join("a.c")];
+        assert_eq!(
+            resolve(root, &both, real.join("a.c")),
+            Some(both[1].clone())
+        );
+        // Fuori dal progetto, o senza, resta com'è.
+        assert_eq!(resolve(root, &[], outside.clone()), Some(outside));
+        assert_eq!(resolve(None, &[], real.join("a.c")), Some(real.join("a.c")));
+        for missing in [real.join("manca.c"), real.join("src"), "a.c".into()] {
+            assert_eq!(resolve(root, &known, missing), None);
+        }
     }
 }

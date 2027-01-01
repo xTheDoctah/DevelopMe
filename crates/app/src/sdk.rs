@@ -728,7 +728,7 @@ fn own_folder() -> PathBuf {
 }
 
 /// Un campo del file `release` di un JDK.
-fn release_field(home: &Path, name: &str) -> Option<String> {
+pub fn release_field(home: &Path, name: &str) -> Option<String> {
     let release = fs::read_to_string(home.join("release")).ok()?;
     let value = release.lines().find_map(|line| line.strip_prefix(name))?;
     Some(value.strip_prefix('=')?.trim_matches('"').to_owned())

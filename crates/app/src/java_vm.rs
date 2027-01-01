@@ -139,9 +139,9 @@ impl Vm {
         let mut version = connection.request(MACHINE, 1, |_| {})?;
         version.string()?;
         let version = version.i32()?;
-        // Il diciassettesimo di un elenco di sì e no.
+        // Il diciannovesimo di un elenco di sì e no: `canUseSourceNameFilters`.
         let by_source_name = connection.request(MACHINE, 17, |_| {}).and_then(|mut can| {
-            for _ in 0..16 {
+            for _ in 0..18 {
                 can.u8()?;
             }
             Ok(can.u8()? != 0)
@@ -681,4 +681,41 @@ fn values(data: &mut Reader, expected: usize) -> Result<Vec<Value>, Error> {
         return Err(Error::Malformed);
     }
     (0..expected).map(|_| data.value()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::jdwp::fake;
+
+    #[test]
+    fn classes_are_asked_by_file_only_if_the_jvm_can() {
+        // Il diciannovesimo solo, poi tutti gli altri.
+        for only in [true, false] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let filters = asked.clone();
+            let connection = fake::connection(move |set, command, data| match (set, command) {
+                (MACHINE, 17) => {
+                    let can = (1..=32).map(|index| u8::from((index == 19) == only));
+                    Ok(can.collect())
+                }
+                (REQUEST, 1) => {
+                    filters.lock().unwrap().extend_from_slice(data);
+                    Ok(fake::number(1))
+                }
+                _ => fake::greet(set, command),
+            });
+            let mut vm = Vm::new(connection).unwrap();
+            assert_eq!(vm.request_classes("Main.java", "it.prova"), Ok(1));
+            let (kind, text) = match only {
+                true => (12, "Main.java"),
+                false => (5, "it.prova.*"),
+            };
+            let mut expected = vec![CLASS_PREPARE, EVENT_THREAD, 0, 0, 0, 1, kind];
+            expected.extend(fake::text(text));
+            assert_eq!(*asked.lock().unwrap(), expected);
+        }
+    }
 }

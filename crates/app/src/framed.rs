@@ -17,6 +17,8 @@ use crate::process::{self, Piped, Running};
 /// Oltre, il messaggio non può che essere sbagliato.
 const LARGEST_MESSAGE: usize = 64 * 1024 * 1024;
 const LARGEST_HEADER: u64 = 8 * 1024;
+/// Quanti messaggi l'interfaccia può avere in arretrato prima di far aspettare il programma.
+pub const BACKLOG: usize = 500;
 
 pub enum Incoming {
     Message(Value),
@@ -42,7 +44,9 @@ pub fn start(process: &Process, ignored: fn(&Value) -> bool) -> io::Result<Conne
     let (outgoing, messages) = mpsc::channel();
     // In un thread: un programma occupato non deve bloccare l'interfaccia.
     thread::spawn(move || write_all(input, &messages));
-    let (sender, incoming) = async_channel::unbounded();
+    // Limitato: un programma che scrive troppo in fretta aspetta l'interfaccia. Chi smette di
+    // leggere deve chiudere il canale, altrimenti il programma resterebbe fermo a scrivere.
+    let (sender, incoming) = async_channel::bounded(BACKLOG);
     thread::spawn(move || {
         let mut output = BufReader::new(output);
         let problem = read_all(&mut output, &sender, ignored);

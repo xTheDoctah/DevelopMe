@@ -25,7 +25,7 @@ use values::Changed;
 
 use crate::{
     attach,
-    breakpoints::{Breakpoints, BreakpointsEdited},
+    breakpoints::{Breakpoints, BreakpointsEdited, Spelling},
     dap::{self, Answer, Client, Incoming, Received},
     debug_adapter::{Found, Start},
     debug_terminal::{Console, Job, Program, Wanted},
@@ -35,6 +35,8 @@ use crate::{
 
 /// Una ricorsione infinita ne ha centinaia di migliaia.
 const MOST_FRAMES: usize = 200;
+/// Quanti thread mostrare: un server ne ha migliaia.
+const MOST_THREADS: usize = 50;
 /// Quante variabili mostrare sotto un'altra.
 const MOST_CHILDREN: usize = 1000;
 /// Oltre, un valore non si legge comunque.
@@ -247,6 +249,30 @@ impl Session {
 
     fn peer(&mut self, id: u32) -> Option<&mut Peer> {
         self.peers.iter_mut().find(|peer| peer.id == id)
+    }
+
+    /// I thread da mostrare, e quanti ne restano fuori. Quello scelto c'è sempre, e poi quelli per
+    /// cui i processi si sono fermati.
+    pub fn shown_threads(&self) -> (Vec<&Thread>, usize) {
+        let halted: Vec<_> = (self.peers.iter())
+            .filter_map(|peer| {
+                let (number, _) = peer.halted.as_ref()?;
+                Some(ThreadId {
+                    peer: peer.id,
+                    number: (*number)?,
+                })
+            })
+            .collect();
+        let mut shown: Vec<_> = (0..self.threads.len()).collect();
+        shown.sort_by_key(|&index| {
+            let id = self.threads[index].id;
+            (self.thread != Some(id), !halted.contains(&id))
+        });
+        shown.truncate(MOST_THREADS);
+        shown.sort_unstable();
+        let missing = self.threads.len() - shown.len();
+        let shown = shown.into_iter().map(|index| &self.threads[index]);
+        (shown.collect(), missing)
     }
 
     /// Un processo fermo da mettere in primo piano.
@@ -1323,19 +1349,45 @@ impl Debugger {
                 }
             };
             let frames = answer["stackFrames"].as_array().into_iter().flatten();
-            session.frames = frames.filter_map(frame).take(MOST_FRAMES + 1).collect();
-            session.has_more_frames = session.frames.len() > MOST_FRAMES;
-            session.frames.truncate(MOST_FRAMES);
-            // Fermandosi dentro una libreria, interessa da dove è stata chiamata.
-            let own = session
-                .frames
-                .iter()
-                .position(|frame| frame.place.is_some());
-            if !session.frames.is_empty() {
-                this.select_frame(own.unwrap_or(0), cx);
-            }
-            cx.notify();
+            let frames: Vec<_> = frames.filter_map(frame).take(MOST_FRAMES + 1).collect();
+            let (id, stop) = (session.id, session.stop);
+            // I file si cercano in background: il disco può essere lento, o in rete.
+            let spelling = this.breakpoints.read(cx).spelling();
+            let found = cx
+                .background_executor()
+                .spawn(async move { find_files(frames, &spelling) });
+            cx.spawn(async move |this, cx| {
+                let frames = found.await;
+                this.update(cx, |this, cx| {
+                    let is_current = this.session.as_ref().is_some_and(|session| {
+                        session.id == id && session.stop == stop && session.thread == Some(thread)
+                    });
+                    if is_current {
+                        this.show_stack(frames, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
         });
+    }
+
+    fn show_stack(&mut self, frames: Vec<Frame>, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        session.frames = frames;
+        session.has_more_frames = session.frames.len() > MOST_FRAMES;
+        session.frames.truncate(MOST_FRAMES);
+        // Fermandosi dentro una libreria, interessa da dove è stata chiamata.
+        let own = session
+            .frames
+            .iter()
+            .position(|frame| frame.place.is_some());
+        if !session.frames.is_empty() {
+            self.select_frame(own.unwrap_or(0), cx);
+        }
+        cx.notify();
     }
 
     /// Mostra la riga e le variabili di un frame.
@@ -1677,17 +1729,28 @@ fn rejection(breakpoint: &Value) -> Option<String> {
     (breakpoint["verified"] == false).then(|| message.to_owned())
 }
 
+/// Un punto dello stack, con il percorso che dà l'adapter.
 fn frame(frame: &Value) -> Option<Frame> {
     let path = frame["source"]["path"].as_str().map(PathBuf::from);
     let line = frame["line"].as_u64().unwrap_or(0).checked_sub(1);
-    let place = path
-        .zip(line)
-        .filter(|(path, _)| path.is_absolute() && path.is_file());
+    let place = path.zip(line);
     Some(Frame {
         id: frame["id"].as_i64()?,
         name: frame["name"].as_str().unwrap_or("?").to_owned(),
         place: place.map(|(path, line)| (path, line as usize)),
     })
+}
+
+/// Scrive i percorsi come l'editor, e toglie quelli che non sono un file.
+fn find_files(mut frames: Vec<Frame>, spelling: &Spelling) -> Vec<Frame> {
+    let paths = frames.iter().filter_map(|frame| frame.place.as_ref());
+    let paths = paths.map(|(path, _)| path.clone()).collect();
+    let found = spelling.resolve(paths);
+    for frame in &mut frames {
+        let place = frame.place.take();
+        frame.place = place.and_then(|(path, line)| Some((found.get(&path)?.clone()?, line)));
+    }
+    frames
 }
 
 /// Perché il programma si è fermato, da mostrare all'utente.

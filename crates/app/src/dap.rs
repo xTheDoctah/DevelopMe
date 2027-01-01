@@ -18,14 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_channel::{Receiver, Sender};
+use async_channel::{Receiver, Sender, WeakReceiver};
 use developme_plugin_api::Process;
 use serde_json::{Value, json};
 
 pub use crate::framed::Incoming;
 use crate::{
     debug_adapter::{Link, Start},
-    debug_server::{self, FAREWELL, Server, Socket},
+    debug_server::{self, FAREWELL, Place, Server, Socket},
     framed, java_debug,
     process::Running,
 };
@@ -63,6 +63,8 @@ pub enum Received {
 /// avviato lui: uno a cui ci si è collegati continua.
 pub struct Client {
     outgoing: mpsc::Sender<Value>,
+    /// Da chiudere con il client, se qualcuno lo tiene ancora.
+    incoming: WeakReceiver<Incoming>,
     waiting: HashMap<i64, Sender<Answer>>,
     last_seq: i64,
     engine: Engine,
@@ -112,25 +114,25 @@ impl Client {
             Link::Java => {
                 let adapter = java_debug::start()?;
                 let engine = Engine::Java(adapter.thread);
-                Ok((Self::new(adapter.outgoing, engine), adapter.incoming))
+                Ok(Self::new(adapter.outgoing, adapter.incoming, engine))
             }
             Link::Socket(stream) => {
                 let socket = debug_server::adopt(stream.try_clone()?, is_noise);
                 let engine = Engine::Socket(socket.closed);
-                Ok((Self::new(socket.outgoing, engine), socket.incoming))
+                Ok(Self::new(socket.outgoing, socket.incoming, engine))
             }
         }
     }
 
     pub fn start(process: &Process) -> io::Result<(Self, Receiver<Incoming>)> {
         let connection = framed::start(process, is_noise)?;
-        let client = Self::new(connection.outgoing, Engine::Program(connection.running));
-        Ok((client, connection.incoming))
+        let engine = Engine::Program(connection.running);
+        Ok(Self::new(connection.outgoing, connection.incoming, engine))
     }
 
     fn on_server(server: Arc<Server>, socket: Socket) -> (Self, Receiver<Incoming>) {
         let engine = Engine::Server(server, socket.closed);
-        (Self::new(socket.outgoing, engine), socket.incoming)
+        Self::new(socket.outgoing, socket.incoming, engine)
     }
 
     /// Un'altra connessione, per un processo figlio che l'adapter chiede di seguire. Non
@@ -148,21 +150,27 @@ impl Client {
             let host = host
                 .parse()
                 .map_err(|_| format!("indirizzo non valido: {host}"))?;
-            let socket = debug_server::connect(SocketAddr::new(host, port), is_noise);
-            return Ok((Self::new(socket.outgoing, Engine::Guest), socket.incoming));
+            let socket =
+                debug_server::connect(Place::Network(SocketAddr::new(host, port)), is_noise);
+            return Ok(Self::new(socket.outgoing, socket.incoming, Engine::Guest));
         }
         if let Engine::Server(server, _) = &self.engine
-            && let Some(address) = server.address()
+            && let Some(place) = server.place()
         {
-            let socket = debug_server::connect(address, is_noise);
+            let socket = debug_server::connect(place.clone(), is_noise);
             return Ok(Self::on_server(server.clone(), socket));
         }
         Err("l'adapter non dice dove collegarsi".into())
     }
 
-    fn new(outgoing: mpsc::Sender<Value>, engine: Engine) -> Self {
-        Self {
+    fn new(
+        outgoing: mpsc::Sender<Value>,
+        incoming: Receiver<Incoming>,
+        engine: Engine,
+    ) -> (Self, Receiver<Incoming>) {
+        let client = Self {
             outgoing,
+            incoming: incoming.downgrade(),
             waiting: HashMap::new(),
             last_seq: 0,
             engine,
@@ -170,14 +178,16 @@ impl Client {
             terminal: false,
             #[cfg(test)]
             spare: Vec::new(),
-        }
+        };
+        (client, incoming)
     }
 
     /// Senza programma: i messaggi inviati finiscono nel canale.
     #[cfg(test)]
     pub fn fake() -> (Self, mpsc::Receiver<Value>) {
         let (outgoing, sent) = mpsc::channel();
-        (Self::new(outgoing, Engine::None), sent)
+        let (_, incoming) = async_channel::bounded(1);
+        (Self::new(outgoing, incoming, Engine::None).0, sent)
     }
 
     /// Un errore di invio non conta: la chiusura arriva come [`Incoming::Closed`].
@@ -268,6 +278,12 @@ impl Drop for Client {
             "request",
             json!({"command": "disconnect", "arguments": {"terminateDebuggee": !attached}}),
         );
+        // Da qui nessuno legge più. Chi consegna i messaggi può essere fermo sul canale pieno, e
+        // chi li legge cade solo quando l'interfaccia torna libera: ma se la finestra si chiude,
+        // l'interfaccia aspetta proprio l'adapter.
+        if let Some(incoming) = self.incoming.upgrade() {
+            incoming.close();
+        }
         let engine = std::mem::replace(&mut self.engine, Engine::Guest);
         let leaving = match engine {
             Engine::Program(running) => thread::spawn(move || {
@@ -291,7 +307,7 @@ impl Drop for Client {
             }),
             Engine::Server(server, closed) => thread::spawn(move || {
                 // Il server resta in ascolto: ha finito quando chiude la connessione.
-                if server.address().is_some() {
+                if server.place().is_some() {
                     wait(|| closed.load(Ordering::Relaxed) || server.running.finished());
                 }
                 if let Some(server) = Arc::into_inner(server) {
@@ -440,6 +456,51 @@ mod tests {
         for wrong in [Value::Null, json!({}), json!({"type": "event"})] {
             assert_eq!(client.received(wrong), None);
         }
+    }
+
+    /// Un adapter che scrive senza sosta aspetta chi legge, e lasciandolo cadere finisce comunque
+    /// bene: chiede di uscire solo quando ha potuto scrivere tutto.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_channel_slows_the_adapter_but_not_its_end() {
+        let folder = tempfile::tempdir().unwrap();
+        // Ogni messaggio porta il suo numero: così si sa quanti ne sono usciti.
+        let script = "i=0; while [ $i -lt 2000 ]; do \
+            printf 'Content-Length: 1000\r\n\r\n{\"n\":%-994d}' $i; i=$((i+1)); \
+            echo $i > scritti; done; head -c 1 > /dev/null; echo bene > fine";
+        let (program, arguments) = crate::process::shell(script);
+        let process = Process {
+            program,
+            arguments,
+            directory: folder.path().to_owned(),
+            ..Process::default()
+        };
+        let (client, incoming) = Client::start(&process).unwrap();
+        let start = Instant::now();
+        while incoming.len() < framed::BACKLOG {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(incoming.len(), framed::BACKLOG, "è limitato");
+        let written = std::fs::read_to_string(folder.path().join("scritti")).unwrap();
+        assert!(written.trim().parse::<usize>().unwrap() < 2000, "aspetta");
+        // Chi legge riceve tutto in ordine.
+        for n in 0..600 {
+            let Ok(Incoming::Message(message)) = incoming.recv_blocking() else {
+                panic!("chiuso");
+            };
+            assert_eq!(message["n"], n);
+        }
+        // Come alla chiusura della finestra: il canale è pieno e chi legge non è ancora caduto.
+        let start = Instant::now();
+        drop(client);
+        let fine = folder.path().join("fine");
+        while !fine.exists() {
+            assert!(start.elapsed() < FAREWELL, "fermato invece di finire");
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(incoming);
     }
 
     /// Con un adapter vero, fino a un breakpoint e poi lasciandolo cadere.

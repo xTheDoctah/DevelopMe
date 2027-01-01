@@ -612,6 +612,104 @@ fn long_lists_are_cut(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn many_threads_are_cut_but_not_the_important_ones(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::running(cx);
+    let [threads, stack] = bench.stopped(900, cx);
+    let all: Vec<_> = (1..=1000)
+        .map(|id| json!({"id": id, "name": format!("t{id}")}))
+        .collect();
+    bench.answer(&threads, json!({ "threads": all }), cx);
+    bench.answer(&stack, json!({"stackFrames": []}), cx);
+    let shown = |cx: &VisualTestContext| {
+        bench.workspace.read_with(cx, |workspace, cx| {
+            let (shown, missing) = (workspace.debugger.read(cx).session().unwrap()).shown_threads();
+            let names: Vec<_> = shown.iter().map(|thread| thread.name.clone()).collect();
+            (names, missing)
+        })
+    };
+    let (names, missing) = shown(cx);
+    assert_eq!((names.len(), missing), (50, 950));
+    assert_eq!((names[0].as_str(), names[49].as_str()), ("t1", "t900"));
+    assert!(cx.debug_bounds("debug-thread-900").is_some());
+    assert!(cx.debug_bounds("debug-thread-60").is_none());
+    assert!(cx.debug_bounds("debug-threads-missing").is_some());
+
+    // Scegliendone un altro, quello fermo resta.
+    click("debug-thread-3", cx);
+    bench.next("stackTrace", cx);
+    let (names, missing) = shown(cx);
+    assert_eq!((names.len(), missing), (50, 950));
+    assert!(names.contains(&"t900".into()) && names.contains(&"t3".into()));
+}
+
+/// Il progetto è aperto da un collegamento, e l'adapter dà i percorsi veri.
+#[cfg(unix)]
+#[gpui::test]
+fn files_keep_the_path_of_the_project(cx: &mut TestAppContext) {
+    let (bench, _, cx) = Bench::new(cx);
+    let workspace = &bench.workspace;
+    let folder = temporary();
+    let real = fs::canonicalize(folder.path()).unwrap().join("vera");
+    let link = folder.path().join("progetto");
+    fs::create_dir(&real).unwrap();
+    for name in ["a.py", "b.py"] {
+        fs::write(real.join(name), "uno\ndue\ntre\n").unwrap();
+    }
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // Aprire un altro progetto chiude la sessione: se ne comincia una nuova.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_folder(&link, window, cx)
+    });
+    toggle(workspace, &link.join("a.py"), 1, cx);
+    let (client, sent) = Client::fake();
+    let (adapter, events) = async_channel::unbounded();
+    (workspace.read_with(cx, |workspace, _| workspace.debugger.clone()))
+        .update(cx, |debugger, cx| {
+            debugger.connect("prova", json!({}), client, events, cx)
+        });
+    let [config, old] = bench._folders;
+    let bench = Bench {
+        workspace: bench.workspace,
+        paths: ["a.py", "b.py"].map(|name| real.join(name)),
+        sent,
+        adapter,
+        _folders: [config, old],
+    };
+    let workspace = &bench.workspace;
+    let hello = bench.next("initialize", cx);
+    bench.answer(&hello, json!({}), cx);
+    bench.next("launch", cx);
+    bench.event("initialized", Value::Null, cx);
+    let asked = bench.next("setBreakpoints", cx);
+    assert_eq!(
+        asked["arguments"]["source"]["path"],
+        json!(link.join("a.py"))
+    );
+
+    let [_, stack] = bench.stopped(1, cx);
+    let frames = [bench.frame(10, 0, 2), bench.frame(11, 1, 3)];
+    bench.answer(&stack, json!({ "stackFrames": frames }), cx);
+    let opened = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.editor().read(cx);
+            let breakpoints = editor.breakpoints.iter().map(|found| found.line);
+            let path = editor.document.path().unwrap().to_owned();
+            (path, breakpoints.collect::<Vec<_>>(), editor.execution_line)
+        })
+    };
+    assert_eq!(opened(cx), (link.join("a.py"), vec![1], Some(1)));
+    // Anche un file senza breakpoint: uno nuovo non sarà un doppione.
+    click("debug-frame-1", cx);
+    assert_eq!(opened(cx), (link.join("b.py"), vec![], Some(2)));
+    press("run.breakpoint", cx);
+    let files = workspace.read_with(cx, |workspace, cx| {
+        let files = workspace.breakpoints.read(cx).files().keys().cloned();
+        files.collect::<Vec<_>>()
+    });
+    assert_eq!(files, [link.join("a.py"), link.join("b.py")]);
+}
+
+#[gpui::test]
 fn closing_the_project_ends_the_session(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::running(cx);
     bench.workspace.update_in(cx, |workspace, window, cx| {
@@ -899,6 +997,28 @@ mod real {
         symlink(environment, root.join(".venv")).unwrap();
     }
 
+    /// Apre lo stesso progetto da un collegamento simbolico e si ferma a `line`, con i file che
+    /// restano quelli del progetto.
+    fn stop_through_a_link(mut real: Real, line: usize, cx: &mut VisualTestContext) {
+        let link = real._folders[0].path().join("collegamento");
+        symlink(real.path.parent().unwrap(), &link).unwrap();
+        real.path = link.join(real.path.file_name().unwrap());
+        let workspace = &real.workspace;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_folder(&link, window, cx)
+        });
+        toggle(workspace, &real.path, line, cx);
+        press("run.debug", cx);
+        real.wait_stop(line, cx);
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.editor().read(cx);
+            assert_eq!(editor.document.path(), Some(real.path.as_path()));
+            let breakpoints = editor.breakpoints.iter().map(|found| found.line);
+            assert_eq!(breakpoints.collect::<Vec<_>>(), [line]);
+        });
+        close(real, cx);
+    }
+
     /// Fino alla fine, senza breakpoint.
     fn finish(real: &Real, cx: &mut VisualTestContext) -> String {
         wait(cx, "fine", |cx| state(&real.workspace, cx) == State::Idle);
@@ -935,6 +1055,13 @@ int main(int count, char **words) {
         let (real, cx) = Real::new("prova.c", C, run::NATIVE, compile, cx);
         real.exercise([11, 3, 12, 15], cx);
         close(real, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "serve gdb 14 o successivo, oppure lldb-dap, e un compilatore C"]
+    fn a_native_program_opened_from_a_link(cx: &mut TestAppContext) {
+        let (real, cx) = Real::new("prova.c", C, run::NATIVE, compile, cx);
+        stop_through_a_link(real, 11, cx);
     }
 
     #[gpui::test]
@@ -1001,6 +1128,13 @@ class Prova {
         let (real, cx) = Real::new("Prova.java", JAVA, run::JAVA, |_| {}, cx);
         real.exercise([9, 3, 10, 12], cx);
         close(real, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "serve un JDK 11 o successivo"]
+    fn a_java_program_opened_from_a_link(cx: &mut TestAppContext) {
+        let (real, cx) = Real::new("Prova.java", JAVA, run::JAVA, |_| {}, cx);
+        stop_through_a_link(real, 9, cx);
     }
 
     /// Si ferma sull'errore, che i filtri predefiniti di debugpy seguono, e poi finisce.

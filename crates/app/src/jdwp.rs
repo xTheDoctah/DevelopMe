@@ -537,6 +537,67 @@ impl Drop for Connection {
     }
 }
 
+/// Una JVM finta, per provare chi le parla.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+
+    /// I dati di una risposta, o il codice di errore.
+    pub type Answer = Result<Vec<u8>, u16>;
+
+    pub fn number(value: i32) -> Vec<u8> {
+        value.to_be_bytes().into()
+    }
+
+    pub fn text(text: &str) -> Vec<u8> {
+        [&number(text.len() as i32), text.as_bytes()].concat()
+    }
+
+    pub fn id(id: u64) -> Vec<u8> {
+        id.to_be_bytes().into()
+    }
+
+    /// Ciò che serve a [`crate::java_vm::Vm::new`]. Il resto è rifiutato.
+    pub fn greet(set: u8, command: u8) -> Answer {
+        match (set, command) {
+            (1, 7) => Ok([8; 5].into_iter().flat_map(number).collect()),
+            (1, 1) => Ok([text("finta"), number(1), number(8)].concat()),
+            (1, 17) => Ok(vec![1; 32]),
+            _ => Err(99),
+        }
+    }
+
+    /// `answer` riceve il gruppo, il comando e i dati di ogni richiesta. Finisce con chi chiede.
+    pub fn connection(
+        mut answer: impl FnMut(u8, u8, &[u8]) -> Answer + Send + 'static,
+    ) -> Connection {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut jvm = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        thread::spawn(move || {
+            let mut header = [0; HEADER];
+            while jvm.read_exact(&mut header).is_ok() {
+                let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+                let mut data = vec![0; length - HEADER];
+                jvm.read_exact(&mut data).unwrap();
+                let (error, data) = match answer(header[9], header[10], &data) {
+                    Ok(data) => (0, data),
+                    Err(error) => (error, Vec::new()),
+                };
+                let mut reply = ((HEADER + data.len()) as u32).to_be_bytes().to_vec();
+                reply.extend(&header[4..8]);
+                reply.push(REPLY);
+                reply.extend(error.to_be_bytes());
+                reply.extend(data);
+                if jvm.write_all(&reply).is_err() {
+                    break;
+                }
+            }
+        });
+        Connection::new(stream, Arc::new(AtomicBool::new(false)), |_| {}).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

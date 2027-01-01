@@ -12,12 +12,18 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use developme_plugin_api::Process;
 use serde::{Deserialize, Serialize};
 
-use crate::{clone_project::find_program, detect};
+use crate::{
+    clone_project::find_program,
+    detect,
+    process::{self, Limited},
+    sdk,
+};
 
 const GRADLE_FILES: [&str; 2] = ["build.gradle", "build.gradle.kts"];
 /// Dove Maven e Gradle mettono i sorgenti, e dove li mette chi non li usa.
@@ -34,6 +40,15 @@ const DEEPEST: usize = 4;
 /// Il file in cui Maven e Gradle scrivono il classpath, nella cartella temporanea.
 const CLASSPATH_FILE: &str = "classpath.txt";
 const GRADLE_SCRIPT: &str = "fucina.gradle";
+/// Il file con il classpath per `java`, quando non sta nella riga di comando.
+const ARGUMENTS_FILE: &str = "argomenti.txt";
+/// Oltre, il sistema potrebbe rifiutare il comando: Windows accetta 32767 caratteri in tutto,
+/// Linux 128 KB per argomento.
+const LONGEST_COMMAND: usize = if cfg!(windows) { 32_000 } else { 120_000 };
+/// Da qui `java` legge gli argomenti anche da un file.
+const FIRST_WITH_FILES: u64 = 9;
+/// Quanto può metterci Java a dire la sua versione.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Gli argomenti della richiesta `launch` dell'adapter interno.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,6 +167,17 @@ impl Launch {
     /// Il programma, che si collega al debugger su `port` e aspetta. Va chiamata dopo la
     /// compilazione.
     pub fn command(&self, temporary: &Path, port: u16) -> Result<Process, String> {
+        self.command_within(LONGEST_COMMAND, temporary, port)
+    }
+
+    /// Se il comando è più lungo di `longest`, il classpath va in un file di `temporary`, che
+    /// deve restare finché il programma non è partito.
+    fn command_within(
+        &self,
+        longest: usize,
+        temporary: &Path,
+        port: u16,
+    ) -> Result<Process, String> {
         let mut classpath = Vec::new();
         match &self.build {
             None => {}
@@ -181,16 +207,151 @@ impl Launch {
         ] {
             arguments.push(format!("-D{name}=UTF-8"));
         }
-        arguments.extend(["-classpath".to_owned(), classpath, self.class.clone()]);
+        let program = self.java.display().to_string();
+        let others = arguments.iter().chain(&self.arguments);
+        let others = others.chain([&program, &self.class]);
+        let length = others.map(|text| length(text)).sum::<usize>() + length(&classpath);
+        let version = match length > longest {
+            true => java_version(&self.java),
+            false => None,
+        };
+        match version {
+            Some(version) if version < FIRST_WITH_FILES => {
+                return Err(format!(
+                    "il classpath è troppo lungo per Java {version}: serve Java \
+                     {FIRST_WITH_FILES} o successivo, che lo legge da un file"
+                ));
+            }
+            // Solo ciò che viene prima della classe: dopo, `@` non indica un file.
+            Some(_) => {
+                let file = temporary.join(ARGUMENTS_FILE);
+                let text = [b"-classpath ", &quoted(&encode(&classpath)?)[..], b"\n"].concat();
+                fs::write(&file, text)
+                    .map_err(|error| format!("il classpath non si può scrivere: {error}"))?;
+                arguments.push(format!("@{}", file.display()));
+            }
+            None => arguments.extend(["-classpath".to_owned(), classpath]),
+        }
+        arguments.push(self.class.clone());
         arguments.extend(self.arguments.iter().cloned());
         Ok(Process {
-            program: self.java.display().to_string(),
+            program,
             arguments,
             directory: self.directory.clone(),
             environment: self.environment.clone(),
             ..Process::default()
         })
     }
+}
+
+/// Quanto occupa un argomento nella riga di comando di Windows, al massimo: tra virgolette, con
+/// un'altra barra davanti a ogni barra e virgoletta, e con lo spazio che lo separa.
+fn length(argument: &str) -> usize {
+    let escaped = argument.matches(['"', '\\']).count();
+    argument.encode_utf16().count() + escaped + 3
+}
+
+/// Un valore come lo vuole un file di argomenti di Java. Lavora sui byte, come chi lo legge: in
+/// alcune codifiche dell'Asia un carattere può contenere quello della barra rovesciata.
+fn quoted(value: &[u8]) -> Vec<u8> {
+    let mut found = vec![b'"'];
+    for &byte in value {
+        match byte {
+            b'"' | b'\\' => found.extend([b'\\', byte]),
+            b'\n' => found.extend(b"\\n"),
+            b'\r' => found.extend(b"\\r"),
+            _ => found.push(byte),
+        }
+    }
+    found.push(b'"');
+    found
+}
+
+/// Nella codifica del sistema, che è quella in cui `java` legge i file di argomenti.
+#[cfg(not(windows))]
+fn encode(text: &str) -> Result<Vec<u8>, String> {
+    Ok(text.into())
+}
+
+/// Nella codifica del sistema, che è quella in cui `java` legge i file di argomenti.
+#[cfg(windows)]
+fn encode(text: &str) -> Result<Vec<u8>, String> {
+    const UTF_8: u32 = 65001;
+    /// Un carattere che non c'è è un errore, invece di diventarne uno che gli somiglia.
+    const NO_BEST_FIT: u32 = 0x400;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetACP() -> u32;
+        fn WideCharToMultiByte(
+            page: u32,
+            flags: u32,
+            text: *const u16,
+            length: i32,
+            bytes: *mut u8,
+            size: i32,
+            default: *const u8,
+            replaced: *mut i32,
+        ) -> i32;
+    }
+    // SAFETY: non riceve nulla e legge solo un'impostazione.
+    let page = unsafe { GetACP() };
+    if page == UTF_8 || text.is_ascii() {
+        return Ok(text.into());
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut bytes = vec![0; wide.len() * 4];
+    let mut replaced = 0;
+    let sizes = (i32::try_from(wide.len()), i32::try_from(bytes.len()));
+    let (Ok(length), Ok(size)) = sizes else {
+        return Err("il classpath è troppo lungo".into());
+    };
+    // SAFETY: i puntatori vengono da vettori vivi, con le lunghezze giuste; `default` può mancare.
+    let written = unsafe {
+        WideCharToMultiByte(
+            page,
+            NO_BEST_FIT,
+            wide.as_ptr(),
+            length,
+            bytes.as_mut_ptr(),
+            size,
+            std::ptr::null(),
+            &mut replaced,
+        )
+    };
+    if written <= 0 || replaced != 0 {
+        return Err(
+            "il classpath contiene caratteri che Java non può leggere con la lingua di questo \
+             Windows: sposta il progetto o le librerie in una cartella con un nome più semplice"
+                .into(),
+        );
+    }
+    bytes.truncate(written as usize);
+    Ok(bytes)
+}
+
+/// La generazione di Java: 8, 21... `None` se non si riesce a sapere.
+fn java_version(java: &Path) -> Option<u64> {
+    let real = fs::canonicalize(java).unwrap_or_else(|_| java.to_owned());
+    // Un JRE dentro un JDK non ha sempre il suo file `release`.
+    let mut homes = real.ancestors().skip(2).take(2);
+    let declared = homes.find_map(|home| sdk::release_field(home, "JAVA_VERSION"));
+    let version = declared.or_else(|| {
+        let process = Process {
+            program: java.display().to_string(),
+            arguments: vec!["-version".into()],
+            directory: env::temp_dir(),
+            ..Process::default()
+        };
+        match process::run_for(&process, PATIENCE).ok()? {
+            // Per esempio `openjdk version "21.0.9" 2025-10-21`.
+            Limited::Finished { stderr, .. } => {
+                let (_, rest) = stderr.split_once("version \"")?;
+                Some(rest.split_once('"')?.0.to_owned())
+            }
+            Limited::TimedOut => None,
+        }
+    })?;
+    sdk::major(&version)
 }
 
 /// Aggiunge al modulo un'attività che compila e scrive il classpath.
@@ -828,6 +989,57 @@ enum Colore { ROSSO }
             module: project.root.join("app"),
         };
         assert_eq!(found.build, Some(expected));
+    }
+
+    #[test]
+    fn a_long_classpath_goes_in_a_file() {
+        let project = Project::new(&[("it/prova/Main.class", "")]);
+        let mut launch = project.find("", "it.prova.Main", &[]).unwrap();
+        // Una cartella `bin`, con accanto la versione.
+        launch.java = project.root.join("jdk/bin/java");
+        let temporary = tempfile::tempdir().unwrap();
+        let file = temporary.path().join(ARGUMENTS_FILE);
+        let command = |longest| launch.command_within(longest, temporary.path(), 1);
+
+        let short = command(LONGEST_COMMAND).unwrap();
+        assert!(short.arguments.contains(&"-classpath".to_owned()) && !file.exists());
+        // Di una versione sconosciuta non ci si fida.
+        write(launch.java.clone(), "");
+        assert_eq!(command(10).unwrap(), short);
+
+        let release = project.root.join("jdk/release");
+        write(release.clone(), "JAVA_VERSION=\"1.8.0_402\"\n");
+        assert_eq!(command(LONGEST_COMMAND).unwrap(), short);
+        let error = command(10).unwrap_err();
+        assert!(error.contains("troppo lungo per Java 8"), "{error}");
+        assert!(!file.exists());
+
+        write(release, "JAVA_VERSION=\"9.0.4\"\n");
+        let long = command(10).unwrap();
+        let count = long.arguments.len();
+        assert_eq!(
+            long.arguments[count - 3..],
+            [
+                format!("@{}", file.display()),
+                "it.prova.Main".into(),
+                "due parole".into()
+            ]
+        );
+        assert!(!long.arguments.contains(&"-classpath".to_owned()));
+        let root = project.root.display().to_string().replace('\\', "\\\\");
+        let expected = format!("-classpath \"{root}\"\n");
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    #[test]
+    fn arguments_are_quoted_for_java() {
+        let quote = |text: &str| String::from_utf8(quoted(text.as_bytes())).unwrap();
+        assert_eq!(quote(r"C:\a b\è.jar;#x"), r#""C:\\a b\\è.jar;#x""#);
+        assert_eq!(quote("a\"b'c\n"), r#""a\"b'c\n""#);
+        // 表 in Shift-JIS finisce con il byte della barra rovesciata.
+        assert_eq!(quoted(&[0x95, 0x5c]), [b'"', 0x95, 0x5c, 0x5c, b'"']);
+        assert_eq!(encode("abc").unwrap(), b"abc");
+        assert_eq!((length("ab"), length("a\\\"")), (5, 8));
     }
 
     #[test]

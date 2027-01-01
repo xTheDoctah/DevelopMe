@@ -304,6 +304,79 @@ fn saving_over_a_file_changed_by_others_asks_first(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
 }
 
+/// La domanda dice il vero su ciò che la cronologia locale conserva, e se poi non ci riesce non si
+/// sovrascrive senza dirlo.
+#[gpui::test]
+fn overwriting_tells_what_the_history_keeps(cx: &mut TestAppContext) {
+    let (config, project) = (temporary(), temporary());
+    let paths = ["a.txt", "b.txt"].map(|name| project.path().join(name));
+    let (workspace, cx) = open(Some(project.path()), all_plugins(), &config, cx);
+    for path in &paths {
+        fs::write(path, "x").unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_path(path, false, window, cx)
+        });
+        cx.simulate_input("!");
+    }
+    let asked = |cx: &mut VisualTestContext| {
+        press("file.save-all", cx);
+        cx.run_until_parked();
+        cx.pending_prompt().unwrap()
+    };
+    let large = "x".repeat(crate::local_history::MAX_FILE + 1);
+    for lost in [&b"\xff\xfe"[..], large.as_bytes()] {
+        fs::write(&paths[0], "testo").unwrap();
+        fs::write(&paths[1], lost).unwrap();
+        let (_, detail) = asked(cx);
+        assert!(
+            detail.contains("resta nella cronologia locale a.txt; andrà perso b.txt")
+                && detail.contains("fino a 2 MB"),
+            "{detail}"
+        );
+        cx.simulate_prompt_answer("Annulla");
+        cx.run_until_parked();
+        assert_eq!(fs::read(&paths[1]).unwrap(), lost);
+    }
+    fs::write(&paths[0], [255]).unwrap();
+    let (_, detail) = asked(cx);
+    assert!(
+        detail.contains("andranno perse") && !detail.contains("resta"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Annulla");
+    cx.run_until_parked();
+
+    // La cronologia non si può scrivere: si scopre solo dopo la prima risposta.
+    for path in &paths {
+        fs::write(path, "altro").unwrap();
+    }
+    let broken = config.path().join("occupata");
+    fs::write(&broken, "").unwrap();
+    workspace.update(cx, |workspace, _| {
+        workspace.history = crate::local_history::LocalHistory::new(broken);
+    });
+    for (answer, expected) in [("Annulla", "altro"), ("Sovrascrivi comunque", "!x")] {
+        let (_, detail) = asked(cx);
+        assert!(detail.contains("restano nella cronologia"), "{detail}");
+        cx.simulate_prompt_answer("Sovrascrivi");
+        cx.run_until_parked();
+        let (title, detail) = cx.pending_prompt().expect("sovrascritto senza dirlo");
+        assert!(title.contains("senza conservare"), "{title}");
+        assert!(
+            detail.contains("a.txt (") && detail.contains("b.txt ("),
+            "{detail}"
+        );
+        for path in &paths {
+            assert_eq!(fs::read_to_string(path).unwrap(), "altro");
+        }
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        for path in &paths {
+            assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        }
+    }
+}
+
 #[gpui::test]
 fn project_tree_opens_files_and_session_is_restored(cx: &mut TestAppContext) {
     let (config, project) = (temporary(), temporary());

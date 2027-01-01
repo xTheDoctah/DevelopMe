@@ -24,7 +24,7 @@ use developme_plugin_api::Process;
 use serde_json::{Value, json};
 
 use crate::{
-    framed::Incoming,
+    framed::{BACKLOG, Incoming},
     java_eval::{self, Expression},
     java_launch::{self, Build, Launch},
     java_values::{Handle, MOST_CHILDREN, Scope, Shown, type_name},
@@ -39,8 +39,6 @@ const CONNECTING: Duration = Duration::from_secs(60);
 const ENDING: Duration = Duration::from_secs(2);
 /// Quanto può metterci la JVM a finire dopo aver chiuso il collegamento.
 const LAST_WORDS: Duration = Duration::from_secs(10);
-/// Quanti messaggi l'interfaccia può avere in arretrato prima di far aspettare il programma.
-const BACKLOG: usize = 500;
 const MOST_THREADS: usize = 1000;
 
 /// I gruppi dei thread di servizio del JDK, che ci sono sempre.
@@ -145,6 +143,8 @@ struct Source {
     package: String,
     /// La richiesta di sapere quando si caricano le sue classi.
     request: Option<i32>,
+    /// Si sono già cercate quelle caricate prima della richiesta.
+    listed: bool,
     /// Quelle caricate.
     classes: Vec<(u8, u64)>,
     points: Vec<Point>,
@@ -157,7 +157,10 @@ struct Point {
     condition: Option<Expression>,
     /// Perché la condizione non si può usare.
     error: Option<String>,
-    requests: Vec<i32>,
+    /// Le richieste fatte alla JVM, e dove.
+    requests: Vec<(Location, i32)>,
+    /// Le classi in cui si è già cercata la riga.
+    searched: Vec<u64>,
 }
 
 impl Point {
@@ -287,13 +290,15 @@ impl Debugger {
                 Ok(Event::Connected(connection)) => self.connected(connection),
                 Ok(Event::Jvm(jdwp::Incoming::Command { set, command, data })) => {
                     // L'unico comando che la JVM manda: un gruppo di eventi.
-                    if (set, command) == (64, 100)
-                        && let Err(error) = self.composite(data)
-                        && error != Error::Closed
-                    {
-                        self.write(&format!("Un evento della JVM si è perso: {error}\n"));
+                    match (set, command) {
+                        (64, 100) => self.composite(data).unwrap_or_else(|error| {
+                            if error != Error::Closed {
+                                self.write(&format!("Un evento della JVM si è perso: {error}\n"));
+                            }
+                            true
+                        }),
+                        _ => true,
                     }
-                    true
                 }
                 Ok(Event::Jvm(jdwp::Incoming::Closed)) => {
                     self.vm = None;
@@ -305,9 +310,7 @@ impl Debugger {
                     !current || self.finished(code)
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.write("La JVM ha chiuso il debug senza finire: Fucina la ferma\n");
-                    self.event("terminated", Value::Null);
-                    false
+                    self.fail("La JVM ha chiuso il debug senza finire: Fucina la ferma".into())
                 }
             };
             if !going {
@@ -388,7 +391,9 @@ impl Debugger {
             "configurationDone" => {
                 self.configured = true;
                 match self.started {
-                    true => self.resume_all().map(|()| Value::Null),
+                    true => (self.resume_all())
+                        .map(|()| Value::Null)
+                        .map_err(String::from),
                     false => Ok(Value::Null),
                 }
             }
@@ -400,7 +405,7 @@ impl Debugger {
             "setExpression" => self.set_expression(arguments),
             "evaluate" => self.evaluate(arguments),
             "continue" => (self.stopped_thread(arguments))
-                .and_then(|_| self.resume_all())
+                .and_then(|_| Ok(self.resume_all()?))
                 .map(|()| json!({"allThreadsContinued": true})),
             "next" => self.step(arguments, Depth::Over),
             "stepIn" => self.step(arguments, Depth::Into),
@@ -572,7 +577,7 @@ impl Debugger {
             self.answer(&request, Ok(Value::Null));
         }
         if self.configured {
-            self.resume_all().map_err(|_| Error::Closed)?;
+            self.resume_all()?;
         }
         Ok(())
     }
@@ -605,6 +610,7 @@ impl Debugger {
                 name: name.into_owned(),
                 package: java_launch::outline(&String::from_utf8_lossy(&text)).package,
                 request: None,
+                listed: false,
                 classes: Vec::new(),
                 points: Vec::new(),
             }
@@ -637,10 +643,11 @@ impl Debugger {
                 condition,
                 error,
                 requests: Vec::new(),
+                searched: Vec::new(),
             });
         }
         let removed = old.into_iter().flat_map(|point| point.requests);
-        for request in removed.collect::<Vec<_>>() {
+        for (_, request) in removed.collect::<Vec<_>>() {
             self.with_vm(|vm| vm.clear(java_vm::BREAKPOINT, request))
                 .ok();
         }
@@ -661,20 +668,21 @@ impl Debugger {
         if source.request.is_none() && !source.points.is_empty() {
             // Prima la richiesta: una classe caricata in questo momento non deve sfuggire.
             source.request = Some(vm.request_classes(&source.name, &source.package)?);
+        }
+        if source.request.is_some() && !source.listed {
+            // Se non riesce si ritenta la prossima volta. Intanto può essersene aggiunta qualcuna.
             for class in vm.loaded()?.iter().filter(|class| class.prepared) {
-                if belongs(vm, source, class.id, &class.signature)? {
-                    source.classes.push((class.kind, class.id));
+                let known = (class.kind, class.id);
+                if !source.classes.contains(&known)
+                    && belongs(vm, source, class.id, &class.signature)?
+                {
+                    source.classes.push(known);
                 }
             }
+            source.listed = true;
         }
-        // Gli altri ci sono già.
-        let new = source
-            .points
-            .iter()
-            .filter(|point| point.requests.is_empty());
-        let new: Vec<_> = new.map(|point| point.id).collect();
         for (kind, class) in source.classes.clone() {
-            place(vm, source, kind, class, |id| new.contains(&id))?;
+            place(vm, source, kind, class)?;
         }
         Ok(())
     }
@@ -690,7 +698,7 @@ impl Debugger {
             }
             let first = source.classes.is_empty();
             source.classes.push((kind, class));
-            let changed = place(vm, source, kind, class, |_| true)?;
+            let changed = place(vm, source, kind, class)?;
             for point in &source.points {
                 // Alla prima classe cambia anche il motivo di quelli rimasti fuori.
                 if first || changed.contains(&point.id) {
@@ -708,7 +716,10 @@ impl Debugger {
     /// Se bisogna fermarsi al breakpoint con questa richiesta.
     fn is_hit(&mut self, request: i32, thread: u64) -> Result<bool, Error> {
         let points = self.sources.values().flat_map(|source| &source.points);
-        let mut points = points.filter(|point| point.requests.contains(&request));
+        let mut points = points.filter(|point| {
+            let mut requests = point.requests.iter();
+            requests.any(|(_, found)| *found == request)
+        });
         // Potrebbe essere appena stato tolto.
         let Some(point) = points.next() else {
             return Ok(false);
@@ -743,9 +754,10 @@ impl Debugger {
 
     // --- Eventi della JVM ---
 
-    fn composite(&mut self, data: Vec<u8>) -> Result<(), Error> {
+    /// Falso se il programma non può cominciare, e quindi non c'è altro da fare.
+    fn composite(&mut self, data: Vec<u8>) -> Result<bool, Error> {
         let Some(vm) = &self.vm else {
-            return Ok(());
+            return Ok(true);
         };
         let mut data = vm.reader(data);
         let policy = data.u8()?;
@@ -758,8 +770,14 @@ impl Debugger {
         let read = self.read_events(&mut data, &mut waiting, &mut stop, &mut start);
         if let Some(main) = start {
             // Resta ferma finché la sessione non è pronta.
-            return self.prepare(main);
+            return match self.prepare(main) {
+                Ok(()) => Ok(true),
+                // La JVM è finita, o la sessione: lo dice un altro evento.
+                Err(Error::Closed) => Err(Error::Closed),
+                Err(error) => Ok(self.fail(format!("il debug di Java non è pronto: {error}"))),
+            };
         }
+        let read = read.map(|()| true);
         if let Some(stop) = stop {
             self.halt(stop);
             return read;
@@ -908,12 +926,12 @@ impl Debugger {
         }
     }
 
-    fn resume_all(&mut self) -> Result<(), String> {
+    fn resume_all(&mut self) -> Result<(), Error> {
         self.frames.clear();
         self.handles.clear();
         self.stopped = false;
         while self.suspended > 0 {
-            self.with_vm(Vm::resume)?;
+            self.vm.as_mut().ok_or(Error::Closed)?.resume()?;
             self.suspended -= 1;
         }
         Ok(())
@@ -1308,17 +1326,12 @@ fn belongs(vm: &mut Vm, source: &Source, class: u64, signature: &str) -> Result<
     Ok(name.as_deref() == Some(&source.name))
 }
 
-/// Mette in una classe i breakpoint `wanted` che le appartengono, e dà il numero di quelli messi.
-fn place(
-    vm: &mut Vm,
-    source: &mut Source,
-    kind: u8,
-    class: u64,
-    wanted: impl Fn(i64) -> bool,
-) -> Result<Vec<i64>, Error> {
+/// Mette in una classe i breakpoint che le appartengono e che non ci sono già, e dà il numero di
+/// quelli messi. Dopo un errore si può ripetere.
+fn place(vm: &mut Vm, source: &mut Source, kind: u8, class: u64) -> Result<Vec<i64>, Error> {
     let mut placed = Vec::new();
     for point in &mut source.points {
-        if point.error.is_some() || !wanted(point.id) {
+        if point.error.is_some() || point.searched.contains(&class) {
             continue;
         }
         let line = i32::try_from(point.line).unwrap_or(0);
@@ -1328,9 +1341,217 @@ fn place(
             locations => locations?,
         };
         for location in locations {
-            point.requests.push(vm.request_breakpoint(&location)?);
+            if (point.requests.iter()).any(|(known, _)| *known == location) {
+                continue;
+            }
+            let request = vm.request_breakpoint(&location)?;
+            point.requests.push((location, request));
             placed.push(point.id);
         }
+        point.searched.push(class);
     }
     Ok(placed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::jdwp::fake;
+
+    /// Cosa fa la JVM finta: quante volte rifiutare un comando, e ciò che le si è chiesto.
+    #[derive(Default)]
+    struct Jvm {
+        refuse: HashMap<(u8, u8), usize>,
+        asked: Vec<(u8, u8)>,
+        /// Le classi caricate, tutte da `Main.java`. Ognuna ha un metodo con la riga 3.
+        classes: Vec<u64>,
+    }
+
+    impl Jvm {
+        fn answer(&mut self, set: u8, command: u8, data: &[u8]) -> fake::Answer {
+            use fake::{id, number, text};
+            self.asked.push((set, command));
+            if let Some(left) = self
+                .refuse
+                .get_mut(&(set, command))
+                .filter(|left| **left > 0)
+            {
+                *left -= 1;
+                return Err(99);
+            }
+            let class = |data: &[u8]| u64::from_be_bytes(data[..8].try_into().unwrap());
+            Ok(match (set, command) {
+                (1, 3) => {
+                    let mut found = number(self.classes.len() as i32);
+                    for &class in &self.classes {
+                        found.extend([vec![1], id(class), text("LMain;"), number(7)].concat());
+                    }
+                    found
+                }
+                // Il sorgente, i metodi e le righe.
+                (2, 7) => text("Main.java"),
+                (2, 5) => [
+                    number(1),
+                    id(class(data)),
+                    text("m"),
+                    text("()V"),
+                    number(0),
+                ]
+                .concat(),
+                (6, 1) => [id(0), id(9), number(1), id(0), number(3)].concat(),
+                (15, 1) => number(self.asked.len() as i32),
+                (1, 9) | (15, 2) => Vec::new(),
+                _ => return fake::greet(set, command),
+            })
+        }
+
+        fn count(&self, command: (u8, u8)) -> usize {
+            self.asked.iter().filter(|asked| **asked == command).count()
+        }
+    }
+
+    /// L'adapter con una JVM finta al posto di quella vera, e con un programma che non finisce.
+    fn debugger(jvm: Jvm) -> (Debugger, Arc<Mutex<Jvm>>, async_channel::Receiver<Incoming>) {
+        let jvm = Arc::new(Mutex::new(jvm));
+        let (sender, incoming) = async_channel::unbounded();
+        let (events, _) = mpsc::channel();
+        let mut debugger = Debugger::new(sender, events, Arc::new(AtomicBool::new(false)));
+        let answering = jvm.clone();
+        let connection = fake::connection(move |set, command, data| {
+            answering.lock().unwrap().answer(set, command, data)
+        });
+        debugger.vm = Some(Vm::new(connection).unwrap());
+        debugger.launching = Some(json!({"seq": 1, "command": "launch"}));
+        debugger.configured = true;
+        (debugger, jvm, incoming)
+    }
+
+    fn breakpoint(line: i64) -> Value {
+        json!({"source": {"path": "/p/Main.java"}, "breakpoints": [{"line": line}]})
+    }
+
+    /// Il gruppo di eventi con cui la JVM dice di essere pronta, e ferma.
+    fn started() -> jdwp::Incoming {
+        let parts = [
+            vec![java_vm::EVERYBODY],
+            fake::number(1),
+            vec![java_vm::VM_START],
+            fake::number(0),
+            fake::id(1),
+        ];
+        jdwp::Incoming::Command {
+            set: 64,
+            command: 100,
+            data: parts.concat(),
+        }
+    }
+
+    fn messages(incoming: &async_channel::Receiver<Incoming>) -> Vec<Value> {
+        let all = std::iter::from_fn(|| incoming.try_recv().ok());
+        let all = all.filter_map(|incoming| match incoming {
+            Incoming::Message(message) => Some(message),
+            Incoming::Closed(_) => None,
+        });
+        all.collect()
+    }
+
+    #[test]
+    fn a_jvm_that_cannot_be_prepared_is_not_left_suspended() {
+        // I thread, le classi, l'elenco di quelle caricate, la ripresa.
+        for refused in [(15, 1), (1, 3), (1, 9)] {
+            let (mut debugger, jvm, incoming) = debugger(Jvm {
+                refuse: [(refused, 1)].into(),
+                ..Jvm::default()
+            });
+            debugger.set_breakpoints(&breakpoint(3)).unwrap();
+            let (events, received) = mpsc::channel();
+            events.send(Event::Jvm(started())).unwrap();
+            // Deve finire da sé, chiudendo il collegamento e il programma: non perché glielo si
+            // chiede.
+            events.send(Event::Left).unwrap();
+            debugger.run(&received);
+            assert!(received.try_recv().is_ok(), "restava in attesa");
+            let messages = messages(&incoming);
+            if refused == (1, 9) {
+                // Già avviato per la sessione: gli si dice che è finito, e perché.
+                let text = &messages[messages.len() - 2]["body"]["output"];
+                assert!(text.as_str().unwrap().contains("non è pronto"), "{text}");
+                assert_eq!(messages.last().unwrap()["event"], "terminated");
+            } else {
+                let last = messages.last().unwrap();
+                assert_eq!(last["command"], "launch");
+                assert_eq!(last["success"], false);
+                let error = last["message"].as_str().unwrap();
+                assert!(error.contains("errore 99"), "{error}");
+                assert_eq!(jvm.lock().unwrap().count((1, 9)), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_ready_jvm_answers_and_resumes() {
+        let (mut debugger, jvm, incoming) = debugger(Jvm::default());
+        let jdwp::Incoming::Command { data, .. } = started() else {
+            unreachable!();
+        };
+        assert_eq!(debugger.composite(data), Ok(true));
+        assert_eq!(debugger.suspended, 0);
+        assert_eq!(jvm.lock().unwrap().count((1, 9)), 1);
+        let messages = messages(&incoming);
+        assert_eq!(messages.last().unwrap()["success"], true);
+    }
+
+    #[test]
+    fn loaded_classes_are_looked_for_again_after_an_error() {
+        let (mut debugger, jvm, incoming) = debugger(Jvm {
+            refuse: [((1, 3), 1)].into(),
+            classes: vec![10, 11],
+            ..Jvm::default()
+        });
+        debugger.started = true;
+        assert!(debugger.set_breakpoints(&breakpoint(3)).is_err());
+        // Intanto se ne carica una, che poi sarà anche nell'elenco.
+        debugger.class_prepared(1, 11, "LMain;").unwrap();
+        assert_eq!(messages(&incoming).last().unwrap()["event"], "breakpoint");
+
+        let answer = debugger.set_breakpoints(&breakpoint(3)).unwrap();
+        assert_eq!(answer["breakpoints"][0]["verified"], true);
+        let path = Path::new("/p/Main.java");
+        let classes = |debugger: &Debugger| debugger.sources[path].classes.clone();
+        assert_eq!(classes(&debugger), [(1, 11), (1, 10)]);
+        let places = |debugger: &Debugger| {
+            let requests = debugger.sources[path].points[0].requests.iter();
+            requests.map(|(place, _)| place.class).collect::<Vec<_>>()
+        };
+        // Anche in quella caricata prima, e una volta sola in ognuna.
+        assert_eq!(places(&debugger), [11, 10]);
+        // Due breakpoint e una sola richiesta per le classi.
+        assert_eq!(jvm.lock().unwrap().count((15, 1)), 3);
+        assert_eq!(jvm.lock().unwrap().count((1, 3)), 2);
+
+        // Ripetere non cambia nulla.
+        debugger.set_breakpoints(&breakpoint(3)).unwrap();
+        debugger.class_prepared(1, 10, "LMain;").unwrap();
+        assert_eq!(classes(&debugger).len(), 2);
+        assert_eq!(jvm.lock().unwrap().count((15, 1)), 3);
+        assert_eq!(jvm.lock().unwrap().count((1, 3)), 2);
+    }
+
+    #[test]
+    fn a_breakpoint_refused_halfway_is_completed() {
+        let (mut debugger, jvm, _incoming) = debugger(Jvm {
+            classes: vec![10, 11],
+            ..Jvm::default()
+        });
+        debugger.started = true;
+        debugger.set_breakpoints(&breakpoint(4)).unwrap();
+        // La riga 3 va in tutte e due le classi, ma la prima volta non ci riesce.
+        jvm.lock().unwrap().refuse.insert((15, 1), 1);
+        assert!(debugger.set_breakpoints(&breakpoint(3)).is_err());
+        debugger.set_breakpoints(&breakpoint(3)).unwrap();
+        let source = &debugger.sources[Path::new("/p/Main.java")];
+        assert_eq!(source.points[0].requests.len(), 2);
+    }
 }

@@ -183,7 +183,8 @@ impl DebugPanel {
             return None;
         }
         let colors = theme::colors(cx);
-        let threads = session.threads.iter().map(|thread| {
+        let (shown, missing) = session.shown_threads();
+        let threads = shown.into_iter().map(|thread| {
             let id = thread.id;
             div()
                 .id(SharedString::from(format!("debug-thread-{id}")))
@@ -207,7 +208,19 @@ impl DebugPanel {
             .gap_1()
             .pb_1()
             .overflow_x_scroll()
-            .children(threads);
+            .children(threads)
+            .when(missing > 0, |threads| {
+                let text = match missing {
+                    1 => "e un altro".to_owned(),
+                    _ => format!("e altri {missing}"),
+                };
+                let text = div()
+                    .flex_none()
+                    .px_2()
+                    .text_color(colors.muted)
+                    .child(text);
+                threads.child(text.debug_selector(|| "debug-threads-missing".into()))
+            });
         Some(threads.into_any_element())
     }
 

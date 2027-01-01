@@ -218,8 +218,10 @@ da Impostazioni, Generale.
 
 Anche salvando a mano, se il file sul disco è cambiato dopo l'ultima lettura Fucina chiede prima
 di sovrascriverlo, una volta sola per tutti i file di «Salva tutto» o di una chiusura. Se confermi,
-la versione che c'era sul disco resta nella [cronologia locale](#cronologia-locale); se annulli non
-si scrive niente, il documento resta modificato e la chiusura si ferma.
+la versione che c'era sul disco resta nella [cronologia locale](#cronologia-locale), se è attiva: la
+domanda dice quali file non può conservare, perché troppo grandi o non di testo, e se non riesce a
+conservarne uno Fucina lo chiede di nuovo prima di scrivere. Se annulli non si scrive niente, il
+documento resta modificato e la chiusura si ferma.
 
 ## Git
 
@@ -369,9 +371,16 @@ versione scelta dal progetto. I file TypeScript partono come con "File corrente"
 progetto o con Node 22.18 o successivo. Se invece il progetto si compila con le source map, il programma
 da indicare è quello prodotto, per esempio `dist/main.js`, e i breakpoint restano nei `.ts`.
 
+js-debug fa eseguire codice a chi gli si collega, senza chiedere una password. Su Linux e macOS Fucina lo
+fa ascoltare su un socket in una cartella temporanea che solo il tuo utente può aprire. Su Windows
+ascolta su una porta di questo computer, non raggiungibile dalla rete ma aperta a tutti i suoi programmi
+e utenti finché dura la sessione: non usare il debug di Node o del browser su un computer condiviso con
+persone di cui non ti fidi.
+
 Quando il programma si ferma, l'editor apre il file ed evidenzia la riga. Il pannello Debug mostra:
 
-- lo stack, e i thread e i processi fermi se sono più d'uno: un clic va alla riga e mostra le variabili di quel punto;
+- lo stack, e i thread e i processi fermi se sono più d'uno: un clic va alla riga e mostra le variabili di
+  quel punto. Dei thread se ne vedono fino a 50, sempre con quello scelto, e si legge quanti ne mancano;
 - le variabili, che si aprono con un clic. Dei contenuti molto lunghi si vedono i primi 1000 elementi;
 - il campo Valuta: Invio calcola l'espressione nel punto scelto e ne mette il valore sopra le variabili.
   Il + accanto, o ctrl+Invio (cmd+Invio su macOS), la aggiunge alle espressioni osservate;
@@ -438,7 +447,9 @@ Fucina compila prima di ogni avvio:
 - altrimenti con `javac`, in una cartella temporanea, il file e le classi che usa.
 
 Con il campo Classpath (`"classpath": ["out", "lib/*"]`, relativo alla cartella) una classe si avvia così
-com'è, già compilata da te. Senza `-g` si vedono righe, campi e `this`, ma non le variabili locali.
+com'è, già compilata da te. Senza `-g` si vedono righe, campi e `this`, ma non le variabili locali. Un
+classpath troppo lungo per la riga di comando, come succede su Windows, passa da un file temporaneo: serve
+Java 9 o successivo.
 
 I passi non entrano nelle classi del JDK. Un breakpoint resta nell'elenco di quelli non accettati finché la
 sua classe non viene caricata. Delle collezioni più comuni si vedono gli elementi.
